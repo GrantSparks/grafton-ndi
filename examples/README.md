@@ -22,11 +22,11 @@ For IP hints, source selection and output options, follow that example's usage.
 PTZ/KVM examples also need a source that offers those controls. The
 [usage guide](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/usage.md) explains capture ownership and buffer reuse.
 
-These examples use the current 3.0 APIs: borrowed `_ref` captures for immediate
-processing, validated `FrameSyncAudioRequest` values, reusable send buffers and
-explicit completion for async sends and recordings. Software output timers are
-demonstrations; use the output device's clock for playback. See the
-[migration guide](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/2.0-to-3.0.md) when adapting older code.
+These examples use borrowed `_ref` captures for immediate processing,
+validated `FrameSyncAudioRequest` values, reusable send buffers and explicit
+completion for async sends and recordings. Software output timers are
+demonstrations. Use the output device's clock for playback. See the
+[upgrade guide](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/README.md) when adapting older code.
 
 ## Discovery and monitoring
 

@@ -1,7 +1,21 @@
 # Upgrade grafton-ndi
 
-Use [Migrate from 2.x to 3.0](2.0-to-3.0.md) for the current release. It covers
-API edits, behavior changes and deployment from the 2.1.0 release.
+## From 3.0 to 3.1
+
+No source changes are required. Rust 1.88 remains supported. If your
+manifest specifies `grafton-ndi = "3.0"`, run `cargo update -p grafton-ndi`
+to refresh the application lockfile. If your code uses the new JPEG
+methods, declare `version = "3.1"` with the `image-encoding` feature so
+Cargo always selects a version that provides them.
+
+JPEG output keeps the same defaults. To preserve color on thin lines at
+quality 1–89, use `ImageOptions::jpeg_average_chroma(true)`. See the
+[image encoding guide](../image-encoding.md#formats) for the encoding cost.
+
+## From 2.x and earlier
+
+[Migrate from 2.x to 3.0](2.0-to-3.0.md) covers API edits, behavior
+changes and deployment from the 2.1.0 release.
 
 Older guides are preserved at an immutable historical revision. They describe
 their named versions; they are not instructions for the current API. For an

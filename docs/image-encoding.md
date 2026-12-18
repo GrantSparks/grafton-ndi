@@ -5,7 +5,7 @@ frames as PNG, JPEG, lossless WebP, lossy WebP or data URLs:
 
 ```toml
 [dependencies]
-grafton-ndi = { version = "3.0", features = ["image-encoding"] }
+grafton-ndi = { version = "3.1", features = ["image-encoding"] }
 ```
 
 ## Encoding a frame
@@ -88,9 +88,10 @@ WebP; they impose no time or memory limit. Measure their effect on your content.
 
 At qualities 1–89, JPEG uses 4:2:0 chroma. By default it keeps the top-left
 chroma sample of each 2×2 block, so a thin line on an odd row or column can
-lose its color. Use `jpeg_average_chroma(true)` to average all four samples
-after any downscaling. At qualities 90–100, JPEG uses full chroma (4:4:4)
-and the setting has no effect.
+lose its color. Since 3.1, use `jpeg_average_chroma(true)` to average all
+four samples after any downscaling. Read the setting with
+`configured_jpeg_average_chroma()`. At qualities 90–100, JPEG uses full
+chroma (4:4:4) and the setting has no effect.
 
 In [quality 85 measurements](https://github.com/GrantSparks/grafton-ndi/issues/480)
 on Linux x86-64 with `jpeg-encoder` 0.7.1, averaging added about 6 ms per

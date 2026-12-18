@@ -8,20 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Entries and examples describe the API of their named release. For the current
 API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/README.md) and the [migration index](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/README.md).
 
-## [Unreleased]
+## [3.1.0] - 2026-12-18
+
+Version 3.1 lets applications preserve color on thin lines in JPEG thumbnails
+without changing the output of existing encodes. Applications using 3.0 can
+upgrade without source changes. Rust 1.88 remains the minimum supported version.
 
 ### Added
 
 - `ImageOptions::jpeg_average_chroma(true)` averages each 2×2 block's chroma
-  to preserve color on thin lines in JPEGs below quality 90. The default keeps
-  the top-left sample, preserving existing output. At quality 90 and above,
-  JPEG continues to use 4:4:4.
+  for JPEGs below quality 90. Read the setting with
+  `ImageOptions::configured_jpeg_average_chroma()`. The default keeps the
+  top-left sample. At quality 90 and above, JPEG continues to use 4:4:4.
+  The [image encoding guide](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/image-encoding.md#formats)
+  explains the quality and encoding time trade-off.
   See [#571](https://github.com/GrantSparks/grafton-ndi/issues/571).
 
 ### Changed
 
-- Update workspace dependencies while retaining Rust 1.88 support. The
-  `advanced` build formats `bindgen` 0.73 output with `syn` 3 and
+- Update workspace dependencies. The `advanced` build formats
+  `bindgen` 0.73 output with `syn` 3 and
   `prettyplease` 0.3 to avoid a version mismatch when upgrading older
   lockfiles. Data URLs continue to use the scalar encoder in `base64` 0.23.
 
