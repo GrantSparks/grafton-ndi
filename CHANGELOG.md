@@ -18,6 +18,13 @@ API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/READM
   JPEG continues to use 4:4:4.
   See [#571](https://github.com/GrantSparks/grafton-ndi/issues/571).
 
+### Changed
+
+- Update workspace dependencies while retaining Rust 1.88 support. The
+  `advanced` build formats `bindgen` 0.73 output with `syn` 3 and
+  `prettyplease` 0.3 to avoid a version mismatch when upgrading older
+  lockfiles. Data URLs continue to use the scalar encoder in `base64` 0.23.
+
 ## [3.0.0] - 2026-11-19
 
 Version 3.0 loads the NDI runtime explicitly and expands the library with

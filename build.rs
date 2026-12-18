@@ -241,7 +241,7 @@ fn generate_advanced_bindings(sdk: &Sdk, target: &str, out: &Path) -> String {
         .clang_arg(format!("-I{}", sdk.include_dir.display()))
         .derive_default(true)
         .allowlist_recursively(false)
-        .formatter(bindgen::Formatter::Prettyplease);
+        .formatter(bindgen::Formatter::None);
     // Restricted declarations stay on the build machine; only the Standard
     // generator may emit declarations from the licensed set into the repository.
     let headers =
@@ -258,6 +258,9 @@ fn generate_advanced_bindings(sdk: &Sdk, target: &str, out: &Path) -> String {
                 panic!("Unable to generate Advanced SDK bindings for {target}: {error}")
             })
             .to_string();
+        // The static symbol scanner expects each `pub fn` to start on its own line.
+        let bindings =
+            prettyplease::unparse(&syn::parse_file(&bindings).expect("bindgen emitted valid Rust"));
         fs::write(out.join(file), &bindings).expect("Write Advanced SDK bindings");
         bindings
     };

@@ -47,28 +47,28 @@ disallowed_macros = "allow"
 workspace = true
 
 [dependencies]
-parking_lot = "0.12"
+parking_lot = "0.12.5"
 thiserror = "2.0.21"
-libloading = "0.9.0"
-serde_json = { version = "1.0", optional = true }
+libloading = "0.9.1"
+serde_json = { version = "1.0.157", optional = true }
 
 # Optional dependencies for image-encoding feature
-# Keep the scalar base64 0.22 engine; SIMD adoption needs separate validation.
-base64 = { version = "0.22", optional = true }
-image-webp = { version = "0.2.4", optional = true }
+# Keep the scalar base64 engine. SIMD adoption needs separate validation.
+base64 = { version = "0.23.1", optional = true, default-features = false, features = ["std"] }
+image-webp = { version = "0.2.5", optional = true }
 libwebpop = { version = "0.1.0", optional = true }
 jpeg-encoder = { version = "0.7.1", optional = true, features = ["simd"] }
 png = { version = "0.18.1", optional = true }
 
 # Optional dependencies for async runtime integration
-tokio = { version = "1.53.3", optional = true, features = ["rt"] }
+tokio = { version = "1.54.2", optional = true, features = ["rt"] }
 smol = { version = "2.0.2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -80,15 +80,18 @@ windows-sys = { version = "0.60", features = [
 [build-dependencies]
 # Used only by the `advanced` feature, to generate declarations for the
 # Advanced-only headers of an installed Advanced SDK. Keep in step with xtask.
-bindgen = { version = "0.72.1", optional = true }
-syn = { version = "2", features = ["full"], optional = true }
+# Select the formatter ourselves. bindgen's default features can pair syn 3
+# with prettyplease 0.2 when an application upgrades an existing lockfile.
+bindgen = { version = "0.73.2", optional = true, default-features = false, features = ["logging", "runtime"] }
+prettyplease = { version = "0.3.0", optional = true }
+syn = { version = "3.0.10", features = ["full"], optional = true }
 
 [features]
 default = []
 # Opt-in Advanced SDK wrappers. Their native declarations are generated at build
 # time from an installed Advanced SDK (NDI_SDK_DIR or a default location); without
 # one the API still compiles and every operation reports that it is unavailable.
-advanced = ["dep:serde_json", "dep:bindgen", "dep:syn"]
+advanced = ["dep:serde_json", "dep:bindgen", "dep:prettyplease", "dep:syn"]
 # Optional source recording and file-to-network playback API. Independent of
 # `advanced`: the File ABI is included; runtime edition requirements are checked
 # when loading its separate native library.
@@ -105,15 +108,15 @@ tokio = ["dep:tokio"]
 smol = ["dep:smol"]
 
 [dev-dependencies]
-ctrlc = "3.5"
+ctrlc = "3.5.4"
 # Decodes the images of the image-encoding SDK tests; the same version the
 # feature encodes with.
 png = "0.18.1"
 jpeg-decoder = { version = "0.3.2", default-features = false }
-trybuild = "1.0.122"
-syn = { version = "2", features = ["full", "visit"] }
+trybuild = "1.0.128"
+syn = { version = "3.0.10", features = ["full", "visit"] }
 # Doc examples use `#[tokio::main]`; the library itself needs only `rt`.
-tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
 
 [[example]]
 name = "receive_png"

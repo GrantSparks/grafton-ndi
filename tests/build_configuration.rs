@@ -496,13 +496,23 @@ fn the_static_archive_of_the_sdk_decides_the_edition() {
 
 #[test]
 fn declaration_scan_agrees_with_a_full_parse_of_the_vendored_declarations() {
-    let bindings = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/sys/declarations.rs"
-    ))
-    .unwrap();
+    let names = check_declaration_scan(include_str!("../src/sys/declarations.rs"));
+    assert!(names.contains("NDIlib_initialize"));
+}
+
+#[cfg(ndi_has_advanced_header)]
+#[test]
+fn declaration_scan_recognizes_the_locally_formatted_advanced_functions() {
+    let names = check_declaration_scan(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/ndi_advanced_declarations.rs"
+    )));
+    assert!(!names.is_empty());
+}
+
+fn check_declaration_scan(bindings: &str) -> BTreeSet<String> {
     let mut parsed = BTreeSet::new();
-    for item in syn::parse_file(&bindings).unwrap().items {
+    for item in syn::parse_file(bindings).unwrap().items {
         let syn::Item::ForeignMod(block) = item else {
             continue;
         };
@@ -512,12 +522,12 @@ fn declaration_scan_agrees_with_a_full_parse_of_the_vendored_declarations() {
             }
         }
     }
-    assert!(parsed.contains("NDIlib_initialize"));
-    let scanned: BTreeSet<String> = build_support::declared_functions(&bindings)
+    let scanned: BTreeSet<String> = build_support::declared_functions(bindings)
         .into_iter()
         .map(str::to_owned)
         .collect();
     assert_eq!(scanned, parsed);
+    scanned
 }
 
 #[test]
