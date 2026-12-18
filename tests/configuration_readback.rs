@@ -199,6 +199,7 @@ fn image_settings_report_stored_choices() {
         .hdr(HdrPolicy::Refuse)
         .downscale(Downscale::Half)
         .png_compression(PngCompression::Fast)
+        .jpeg_average_chroma(true)
         .webp_effort(0)
         .webp_sharp_yuv(false);
     assert_eq!(options.configured_format(), ImageFormat::Png);
@@ -208,9 +209,11 @@ fn image_settings_report_stored_choices() {
     assert_eq!(options.configured_hdr(), HdrPolicy::Refuse);
     assert_eq!(options.configured_downscale(), Downscale::Half);
     assert_eq!(options.configured_png_compression(), PngCompression::Fast);
+    assert!(options.configured_jpeg_average_chroma());
     assert_eq!(options.configured_webp_effort(), 0);
     assert!(!options.configured_webp_sharp_yuv());
     let defaults = ImageOptions::new(ImageFormat::WebpLossy(75));
+    assert!(!defaults.configured_jpeg_average_chroma());
     assert_eq!(defaults.configured_webp_effort(), 4);
     assert!(defaults.configured_webp_sharp_yuv());
 }

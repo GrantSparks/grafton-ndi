@@ -270,19 +270,8 @@ fn write_image(plan: Plan<'_>, out: &mut dyn Write, workspace: &mut ImageWorkspa
                 )
             }),
         },
-        Codec::Jpeg {
-            quality,
-            dimensions,
-            density,
-        } => plan.with_pixels::<u8, _>(&mut workspace.sums8, |pixels| {
-            jpeg::encode(
-                pixels,
-                quality,
-                dimensions,
-                density,
-                &mut workspace.row,
-                &mut out,
-            )
+        Codec::Jpeg(settings) => plan.with_pixels::<u8, _>(&mut workspace.sums8, |pixels| {
+            jpeg::encode(pixels, settings, &mut workspace.row, &mut out)
         }),
         Codec::WebpLossless { shape } => plan
             .with_pixels::<u8, _>(&mut workspace.sums8, |pixels| {
@@ -561,13 +550,11 @@ enum Codec {
         cicp: Option<Cicp>,
         density: Option<PixelDensity>,
     },
-    Jpeg {
-        quality: jpeg::JpegQuality,
-        dimensions: jpeg::JpegDimensions,
-        density: Option<PixelDensity>,
-    },
+    Jpeg(jpeg::Settings),
     /// Dimensions within WebP's limit.
-    WebpLossless { shape: BufferedImageShape },
+    WebpLossless {
+        shape: BufferedImageShape,
+    },
     /// Quality in 0 to 100, dimensions within lossy WebP's limit.
     WebpLossy(webp::LossySettings),
 }
@@ -665,11 +652,12 @@ impl<'a> Plan<'a> {
                 cicp,
                 density,
             },
-            CodecSettings::Jpeg(quality) => Codec::Jpeg {
+            CodecSettings::Jpeg(quality) => Codec::Jpeg(jpeg::Settings {
                 quality,
                 dimensions: jpeg::JpegDimensions::new(width as usize, height as usize)?,
                 density,
-            },
+                average_chroma: options.jpeg_average_chroma,
+            }),
             CodecSettings::WebpLossless => Codec::WebpLossless {
                 shape: BufferedImageShape::new(
                     webp::MAX_LOSSLESS_DIMENSION,
@@ -698,7 +686,7 @@ impl<'a> Plan<'a> {
     fn shape(&self) -> ImageShape {
         match self.codec {
             Codec::Png { shape, .. } => shape,
-            Codec::Jpeg { dimensions, .. } => dimensions.shape(),
+            Codec::Jpeg(settings) => settings.dimensions.shape(),
             Codec::WebpLossless { shape } => shape.rows,
             Codec::WebpLossy(settings) => settings.shape.rows,
         }

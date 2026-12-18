@@ -33,10 +33,12 @@ use crate::{Error, ImageCodecKind, ImageSettingKind, InputDefect, Result, YuvMat
 pub enum ImageFormat {
     /// PNG: lossless, 8 or 16 bits a channel, with or without alpha.
     Png,
-    /// JPEG at a quality from 1, the lowest, to 100, the highest; 8 bits a
-    /// channel and no alpha. Below 90 chroma is halved in both directions
-    /// (4:2:0). From 90 it is kept whole (4:4:4). Frames that need a color
-    /// tag require PNG. See [`HdrPolicy`].
+    /// JPEG at quality 1 (lowest) to 100 (highest), with 8 bits per channel
+    /// and no alpha. Below 90, JPEG keeps the top-left chroma sample of
+    /// each 2×2 block (4:2:0) by default. Use
+    /// [`ImageOptions::jpeg_average_chroma`] to average all four samples.
+    /// From 90, JPEG keeps full chroma (4:4:4).
+    /// Frames that need a color tag require PNG. See [`HdrPolicy`].
     Jpeg(u8),
     /// Lossless WebP: 8 bits a channel, with or without alpha. Frames that
     /// need a color tag require PNG. See [`HdrPolicy`].
@@ -188,8 +190,10 @@ image_format_variants!(
 ///     .data([128, 16, 128, 16].repeat(64 * 36 / 2))
 ///     .build()?;
 ///
-/// // A quarter-size JPEG thumbnail.
-/// let thumbnail = ImageOptions::new(ImageFormat::Jpeg(85)).downscale(Downscale::Quarter);
+/// // Average chroma to retain thin colored lines in a quarter-size thumbnail.
+/// let thumbnail = ImageOptions::new(ImageFormat::Jpeg(85))
+///     .downscale(Downscale::Quarter)
+///     .jpeg_average_chroma(true);
 /// let jpeg = frame.encode_image(&thumbnail)?;
 ///
 /// // A source known to label its color wrongly.
@@ -332,6 +336,7 @@ pub struct ImageOptions {
     pub(super) hdr: HdrPolicy,
     pub(super) downscale: Downscale,
     pub(super) png_compression: PngCompression,
+    pub(super) jpeg_average_chroma: bool,
     pub(super) webp_effort: u8,
     pub(super) webp_sharp_yuv: bool,
 }
@@ -386,6 +391,12 @@ impl ImageOptions {
         self.png_compression
     }
 
+    /// Whether to average JPEG chroma below quality 90 (default false).
+    #[must_use]
+    pub fn configured_jpeg_average_chroma(&self) -> bool {
+        self.jpeg_average_chroma
+    }
+
     /// Requested lossy WebP compression effort (default 4).
     #[must_use]
     pub fn configured_webp_effort(&self) -> u8 {
@@ -401,7 +412,8 @@ impl ImageOptions {
     /// Options for `format`, with every other setting at its default:
     /// [`ColorPolicy::Sdk`], [`SampleDepth::Eight`], [`AlphaMode::Keep`],
     /// [`HdrPolicy::Refuse`], [`Downscale::Off`],
-    /// [`PngCompression::Balanced`], lossy WebP effort 4 and SharpYUV enabled.
+    /// [`PngCompression::Balanced`], JPEG chroma averaging disabled, lossy
+    /// WebP effort 4 and SharpYUV enabled.
     #[must_use]
     pub fn new(format: ImageFormat) -> Self {
         Self {
@@ -412,6 +424,9 @@ impl ImageOptions {
             hdr: HdrPolicy::default(),
             downscale: Downscale::default(),
             png_compression: PngCompression::default(),
+            // #571 tracks the Rust 1.88-compatible jpeg-encoder release
+            // with fast 2×2 averaging needed before switching the default.
+            jpeg_average_chroma: false,
             webp_effort: 4,
             webp_sharp_yuv: true,
         }
@@ -462,6 +477,20 @@ impl ImageOptions {
     #[must_use]
     pub fn png_compression(mut self, level: PngCompression) -> Self {
         self.png_compression = level;
+        self
+    }
+
+    /// Average the four chroma samples in each 2×2 block of a 4:2:0 JPEG.
+    /// The default (`false`) keeps only the top-left sample, which can lose
+    /// the color of thin lines on odd rows or columns. This setting has no
+    /// effect on JPEG at quality 90 or above, PNG or WebP.
+    ///
+    /// At quality 85 on Linux x86-64, averaging with `jpeg-encoder` 0.7.1
+    /// [added about 6 ms](https://github.com/GrantSparks/grafton-ndi/issues/480)
+    /// per 1080p encode and 0.35–0.95 ms per quarter-size thumbnail.
+    #[must_use]
+    pub fn jpeg_average_chroma(mut self, enabled: bool) -> Self {
+        self.jpeg_average_chroma = enabled;
         self
     }
 

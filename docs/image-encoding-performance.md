@@ -53,7 +53,10 @@ GRAFTON_NDI_OUTPUTS=jpeg85,webp-lossy75,webp-lossy75-effort0,webp-lossy75-fast \
   image_encoding_resources -- --ignored --nocapture
 ```
 
-Without input files it uses synthetic photographic and graphics stand-ins.
+To measure the cost of `jpeg_average_chroma(true)` at full and quarter size,
+set `GRAFTON_NDI_OUTPUTS=jpeg85,jpeg85-average,jpeg85-quarter,jpeg85-quarter-average`.
+
+Without input files the harness uses synthetic photographic and graphics stand-ins.
 `GRAFTON_NDI_PHOTO` and `GRAFTON_NDI_GRAPHICS` can name raw 1920×1080 RGBA
 files; the harness scales them to each requested size and converts them to
 several source formats. Preserve those inputs or their hashes with the results.

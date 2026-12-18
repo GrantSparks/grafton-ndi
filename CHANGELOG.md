@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Entries and examples describe the API of their named release. For the current
 API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/README.md) and the [migration index](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/README.md).
 
+## [Unreleased]
+
+### Added
+
+- `ImageOptions::jpeg_average_chroma(true)` averages each 2×2 block's chroma
+  to preserve color on thin lines in JPEGs below quality 90. The default keeps
+  the top-left sample, preserving existing output. At quality 90 and above,
+  JPEG continues to use 4:4:4.
+  See [#571](https://github.com/GrantSparks/grafton-ndi/issues/571).
+
 ## [3.0.0] - 2026-11-19
 
 Version 3.0 loads the NDI runtime explicitly and expands the library with
