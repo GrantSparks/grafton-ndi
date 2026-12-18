@@ -5,7 +5,7 @@ frames as PNG, JPEG, lossless WebP, lossy WebP or data URLs:
 
 ```toml
 [dependencies]
-grafton-ndi = { version = "3.0", features = ["image-encoding"] }
+grafton-ndi = { version = "3.1", features = ["image-encoding"] }
 ```
 
 ## Encoding a frame
@@ -74,7 +74,7 @@ instead of repacking a captured frame solely for encoding.
 | Output | Choose it for | Relevant settings |
 | --- | --- | --- |
 | PNG | Lossless RGB/RGBA at 8 or 16 bits per channel | `png_compression`, `depth`, `alpha` |
-| JPEG | Lossy 8-bit output without alpha | Quality 1–100 |
+| JPEG | Lossy 8-bit output without alpha | Quality 1–100, `jpeg_average_chroma` |
 | `WebpLossless` | Lossless 8-bit RGB/RGBA | `alpha` |
 | `WebpLossy(quality)` | Lossy 8-bit color with exact alpha unless discarded | Quality 0–100, `webp_effort` 0–6, `webp_sharp_yuv` |
 
@@ -85,6 +85,18 @@ the source has none or alpha is discarded. Lossy WebP quality 100 is still
 lossy for color. Its default effort
 is 4 and SharpYUV is enabled. Effort and conversion settings affect only lossy
 WebP; they impose no time or memory limit. Measure their effect on your content.
+
+At qualities 1–89, JPEG uses 4:2:0 chroma. By default it keeps the top-left
+chroma sample of each 2×2 block, so a thin line on an odd row or column can
+lose its color. Since 3.1, use `jpeg_average_chroma(true)` to average all
+four samples after any downscaling. Read the setting with
+`configured_jpeg_average_chroma()`. At qualities 90–100, JPEG uses full
+chroma (4:4:4) and the setting has no effect.
+
+In [quality 85 measurements](https://github.com/GrantSparks/grafton-ndi/issues/480)
+on Linux x86-64 with `jpeg-encoder` 0.7.1, averaging added about 6 ms per
+1080p encode and 0.35–0.95 ms per quarter-size thumbnail. Measure the cost
+on your own inputs and hardware.
 
 JPEG uses runtime AVX2 acceleration where supported, with a scalar fallback.
 Full-size contiguous RGBA/RGBX/BGRA/BGRX input goes directly to the backend;

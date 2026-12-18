@@ -5,7 +5,7 @@ sources. Enable it independently of `advanced`:
 
 ```toml
 [dependencies]
-grafton-ndi = { version = "3.0", features = ["file-io"] }
+grafton-ndi = { version = "3.1", features = ["file-io"] }
 ```
 
 ## Requirements

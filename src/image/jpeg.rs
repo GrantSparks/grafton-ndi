@@ -26,6 +26,14 @@ impl JpegQuality {
         super::ImageFormat::Jpeg(value).validate_quality()?;
         Ok(Self(value))
     }
+
+    fn sampling_factor(self) -> jpeg_encoder::SamplingFactor {
+        if self.0 < 90 {
+            jpeg_encoder::SamplingFactor::F_2_2
+        } else {
+            jpeg_encoder::SamplingFactor::F_1_1
+        }
+    }
 }
 
 /// JPEG geometry has one representation, narrowed by checked conversions.
@@ -61,17 +69,23 @@ impl JpegDimensions {
     }
 }
 
-/// Encode `pixels` as a JPEG of `quality` into `out`. The plan checked the
-/// quality and the dimensions.
+/// The plan's checked JPEG settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Settings {
+    pub(super) quality: JpegQuality,
+    pub(super) dimensions: JpegDimensions,
+    pub(super) density: Option<super::PixelDensity>,
+    pub(super) average_chroma: bool,
+}
+
+/// Encode `pixels` as a JPEG into `out`.
 pub(super) fn encode(
     pixels: &mut Pixels<'_, u8>,
-    quality: JpegQuality,
-    dimensions: JpegDimensions,
-    density: Option<super::PixelDensity>,
+    settings: Settings,
     cache: &mut Vec<u8>,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let JpegDimensions { width, height } = dimensions;
+    let JpegDimensions { width, height } = settings.dimensions;
     // Plan validation precedes this function, including metadata/HDR checks.
     // VideoPlane::data exposes only initialized contiguous active pixels;
     // padded native rows must stay on the row path. Both color types ignore
@@ -81,36 +95,36 @@ pub(super) fn encode(
             RgbOrder::Rgb => jpeg_encoder::ColorType::Rgba,
             RgbOrder::Bgr => jpeg_encoder::ColorType::Bgra,
         };
-        return encoder(out, quality, density)
+        return encoder(out, settings)
             .encode(data, width, height, color)
             .map_err(encoding_error);
     }
-    encode_rows(pixels, quality, dimensions, density, cache, out)
+    encode_rows(pixels, settings, cache, out)
 }
 
 fn encode_rows(
     pixels: &mut Pixels<'_, u8>,
-    quality: JpegQuality,
-    dimensions: JpegDimensions,
-    density: Option<super::PixelDensity>,
+    settings: Settings,
     cache: &mut Vec<u8>,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let JpegDimensions { width, height } = dimensions;
-    super::resize_scratch(cache, dimensions.shape().row_bytes)?;
+    let JpegDimensions { width, height } = settings.dimensions;
+    super::resize_scratch(cache, settings.dimensions.shape().row_bytes)?;
     let image = Rows::new(pixels, width, height, cache);
-    encoder(out, quality, density)
+    encoder(out, settings)
         .encode_image(image)
         .map_err(encoding_error)
 }
 
-fn encoder(
-    out: &mut dyn Write,
-    quality: JpegQuality,
-    density: Option<super::PixelDensity>,
-) -> jpeg_encoder::Encoder<&mut dyn Write> {
-    let mut encoder = jpeg_encoder::Encoder::new(out, quality.0);
-    if let Some(density) = density {
+fn encoder(out: &mut dyn Write, settings: Settings) -> jpeg_encoder::Encoder<&mut dyn Write> {
+    let mut encoder = jpeg_encoder::Encoder::new(out, settings.quality.0);
+    encoder.set_sampling_factor(settings.quality.sampling_factor());
+    encoder.set_chroma_subsampling_method(if settings.average_chroma {
+        jpeg_encoder::ChromaSubsamplingMethod::Average
+    } else {
+        jpeg_encoder::ChromaSubsamplingMethod::Nearest
+    });
+    if let Some(density) = settings.density {
         encoder.set_density(jpeg_encoder::PixelDensity {
             density: (density.x, density.y),
             unit: jpeg_encoder::PixelDensityUnit::PixelAspectRatio,
@@ -248,8 +262,7 @@ impl Sink<u8> for CachedComponents<'_> {
 mod tests {
     use super::*;
     use crate::{
-        image_encoding::{Downscale, ImageFormat, ImageOptions},
-        image_encoding::{Plan, Source},
+        image_encoding::{Codec, Downscale, ImageFormat, ImageOptions, Plan, Source},
         PixelFormat, VideoFrame,
     };
     use jpeg_encoder::ImageBuffer;
@@ -359,12 +372,13 @@ mod tests {
                     let direct = frame.encode_image(&options).unwrap();
                     let source = Source::new(&frame);
                     let plan = Plan::new(&source, &options).unwrap();
+                    let Codec::Jpeg(settings) = plan.codec else {
+                        unreachable!()
+                    };
                     let mut rows = Vec::new();
                     encode_rows(
                         &mut plan.pixels::<u8>(),
-                        JpegQuality::new(quality).unwrap(),
-                        JpegDimensions::new(width.into(), 3).unwrap(),
-                        None,
+                        settings,
                         &mut Vec::new(),
                         &mut rows,
                     )

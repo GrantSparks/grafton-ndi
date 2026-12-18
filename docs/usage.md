@@ -3,7 +3,7 @@
 Install the runtime using [setup](setup.md), then choose a workflow below. The
 linked examples are complete programs that CI is configured to compile. Method-level units, errors,
 allocation and threading contracts live in the
-[3.0 API reference](https://grantsparks.github.io/grafton-ndi/grafton_ndi/).
+[API reference](https://grantsparks.github.io/grafton-ndi/grafton_ndi/).
 
 ## Discover sources
 

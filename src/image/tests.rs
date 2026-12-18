@@ -657,6 +657,101 @@ fn a_chroma_impulse_covers_exactly_the_pixels_it_is_sited_on() {
     }
 }
 
+#[test]
+fn jpeg_averaging_preserves_color_on_odd_and_even_rows_and_columns() {
+    use PixelFormat::{Na48, Nv12, Rgba, Uyvy};
+
+    // A one-pixel red line in a 16×16 output. RGBA and NA48 have full
+    // chroma. UYVY shares chroma across a pair of columns, NV12 across a
+    // 2×2 block. At half size both can supply a line in either direction.
+    for (format, downscale) in [
+        (Rgba, Downscale::Off),
+        (Na48, Downscale::Off),
+        (Uyvy, Downscale::Off),
+        (Rgba, Downscale::Half),
+        (Uyvy, Downscale::Half),
+        (Nv12, Downscale::Half),
+    ] {
+        let size = 16 << downscale.shift();
+        for vertical in [false, true] {
+            if vertical && format == Uyvy && downscale == Downscale::Off {
+                continue;
+            }
+            let frames = [8, 9].map(|line| {
+                let mut rgba = [128, 128, 128, 255].repeat(size * size);
+                for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let coordinate = if vertical { i % size } else { i / size };
+                    if coordinate >> downscale.shift() == line {
+                        *pixel = [255, 0, 0, 255];
+                    }
+                }
+                frame_from_rgba(format, size, size, &rgba)
+            });
+            for quality in [50, 85, 89] {
+                let options = options(ImageFormat::Jpeg(quality))
+                    .downscale(downscale)
+                    .jpeg_average_chroma(true);
+                let [even, odd] = frames.each_ref().map(|frame| {
+                    let (jpeg, reads) =
+                        super::read::count_rows(|| frame.encode_image(&options).unwrap());
+                    assert_eq!(reads == 0, format == Rgba && downscale == Downscale::Off);
+                    let rgb = jpeg_decoder::Decoder::new(jpeg.as_slice())
+                        .decode()
+                        .unwrap();
+                    // R − G isolates the red line's chroma from its luma.
+                    [7, 8, 9, 10].map(|at| {
+                        let i = if vertical { 8 * 16 + at } else { at * 16 + 8 };
+                        rgb[3 * i].saturating_sub(rgb[3 * i + 1])
+                    })
+                });
+                // Compare the lines themselves and the profile across the
+                // pair. Averaging halves the contrast of 255. Interpolation
+                // leaves roughly 96 in the pair and 32 on each neighbor
+                // before allowing for JPEG quantization.
+                assert!(
+                    even[1].abs_diff(odd[2]) <= 4
+                        && even.into_iter().zip(odd).all(|(a, b)| a.abs_diff(b) <= 4)
+                        && even[1].min(even[2]) > 70
+                        && even[0].max(even[3]) < 50,
+                    "{format:?} {downscale:?} vertical={vertical} q={quality}: {even:?} vs {odd:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn jpeg_chroma_averaging_only_changes_subsampled_jpeg() {
+    let frame = frame_from_rgba(PixelFormat::Rgba, 32, 32, &rgb_bytes(32, 32, 42));
+    let jpeg = options(ImageFormat::Jpeg(89));
+    let default_image = frame.encode_image(&jpeg).unwrap();
+    let averaged = jpeg.jpeg_average_chroma(true);
+    assert_ne!(frame.encode_image(&averaged).unwrap(), default_image);
+    assert_eq!(
+        frame
+            .encode_image(&averaged.jpeg_average_chroma(false))
+            .unwrap(),
+        default_image
+    );
+
+    for format in [
+        ImageFormat::Jpeg(90),
+        ImageFormat::Jpeg(100),
+        ImageFormat::Png,
+        ImageFormat::WebpLossless,
+        ImageFormat::WebpLossy(75),
+    ] {
+        let defaults = options(format);
+        assert_eq!(
+            frame.encode_image(&defaults).unwrap(),
+            frame
+                .encode_image(&defaults.jpeg_average_chroma(true))
+                .unwrap(),
+            "{format:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Layouts and frame types
 // ---------------------------------------------------------------------------
@@ -669,6 +764,7 @@ fn every_output() -> Vec<ImageOptions> {
         options(ImageFormat::Png).alpha(AlphaMode::Discard),
         options(ImageFormat::Png).downscale(Downscale::Half),
         options(ImageFormat::Jpeg(85)),
+        options(ImageFormat::Jpeg(85)).jpeg_average_chroma(true),
         options(ImageFormat::Jpeg(90)).downscale(Downscale::Quarter),
         options(ImageFormat::WebpLossless),
         options(ImageFormat::WebpLossless).alpha(AlphaMode::Discard),
@@ -3081,6 +3177,10 @@ fn image_encoding_resources() {
                         options(ImageFormat::Png).depth(SampleDepth::Sixteen),
                     ),
                     ("jpeg85", options(ImageFormat::Jpeg(85))),
+                    (
+                        "jpeg85-average",
+                        options(ImageFormat::Jpeg(85)).jpeg_average_chroma(true),
+                    ),
                     ("webp", options(ImageFormat::WebpLossless)),
                     ("webp-lossy75", options(ImageFormat::WebpLossy(75))),
                     (
@@ -3138,6 +3238,12 @@ fn image_encoding_resources() {
                     (
                         "jpeg85-quarter",
                         options(ImageFormat::Jpeg(85)).downscale(Downscale::Quarter),
+                    ),
+                    (
+                        "jpeg85-quarter-average",
+                        options(ImageFormat::Jpeg(85))
+                            .downscale(Downscale::Quarter)
+                            .jpeg_average_chroma(true),
                     ),
                     (
                         "webp-quarter",

@@ -44,7 +44,7 @@ for supported architectures and requirements.
 
 ```toml
 [dependencies]
-grafton-ndi = "3.0"
+grafton-ndi = "3.1"
 ```
 
 Use Rust 1.88 or later and an NDI 6 runtime. Default Windows, macOS, Linux and
@@ -53,9 +53,11 @@ Advanced SDK headers and `libclang`; Apple mobile targets link a static SDK
 archive and some need a later Rust toolchain. See
 [setup and platform support](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/setup.md).
 
-For an upgrade from 2.x, see the
-[3.0 migration guide](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/2.0-to-3.0.md)
-for runtime loading, features and API changes.
+Upgrading from 3.0 requires no source changes. With `image-encoding`,
+use `ImageOptions::jpeg_average_chroma(true)` to preserve thin colored lines
+in JPEGs below quality 90. See the
+[upgrade guide](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/README.md)
+for dependency updates and migration from 2.x.
 
 ## Discover, receive and relay
 

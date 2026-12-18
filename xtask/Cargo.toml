@@ -9,4 +9,4 @@ description = "Maintenance tasks for grafton-ndi: regenerate and verify the vend
 workspace = true
 
 [dependencies]
-bindgen = "0.72.1"
+bindgen = "0.73.2"

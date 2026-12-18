@@ -5,7 +5,7 @@ allocation, AV synchronization, genlock and KVM. Start with
 [SDK editions and build requirements](setup.md#sdk-editions); the
 [example index](../examples/README.md#advanced-sdk) supplies complete programs.
 Exact per-method contracts are in the
-[3.0 Advanced API reference](https://grantsparks.github.io/grafton-ndi/grafton_ndi/advanced/).
+[Advanced API reference](https://grantsparks.github.io/grafton-ndi/grafton_ndi/advanced/).
 
 ## Requirements
 
