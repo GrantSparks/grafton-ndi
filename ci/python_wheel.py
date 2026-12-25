@@ -130,8 +130,13 @@ def inspect_dependencies(binary):
             libraries = [item.dll.decode('ascii') for item in image.DIRECTORY_ENTRY_IMPORT]
             libraries.extend(item.dll.decode('ascii') for item in getattr(image, 'DIRECTORY_ENTRY_DELAY_IMPORT', ()))
     elif sys.platform == 'darwin':
-        lines = subprocess.check_output(['otool', '-L', binary], text=True).splitlines()
-        libraries = [line.split()[0] for line in lines[1:]]
+        # -L includes a dylib's own LC_ID_DYLIB, which can contain the
+        # distribution name grafton_ndi. A bundle may have no ID at all.
+        identity = subprocess.check_output(['otool', '-X', '-D', binary], text=True).strip()
+        lines = subprocess.check_output(['otool', '-X', '-L', binary], text=True).splitlines()
+        libraries = [line.strip().partition(' (compatibility version ')[0] for line in lines]
+        if identity in libraries:
+            libraries.remove(identity)
     else:
         headers = subprocess.check_output(['readelf', '-d', binary], text=True)
         libraries = re.findall(r'\(NEEDED\).+?\[(.+?)\]', headers)

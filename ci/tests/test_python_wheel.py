@@ -85,6 +85,32 @@ class Selection(unittest.TestCase):
 
 
 class Artifact(unittest.TestCase):
+    def test_macos_distinguishes_install_name_from_dependencies(self):
+        module = '@rpath/grafton_ndi._native.abi3.so'
+        system = '/usr/lib/libSystem.B.dylib'
+        vendor = '/Library/Frameworks/Video SDK/libndi.6.dylib'
+
+        def inspect(identity, *names):
+            def otool(command, *, text):
+                self.assertTrue(text)
+                self.assertEqual(command[:2], ['otool', '-X'])
+                if command[2] == '-D':
+                    return identity + '\n'
+                self.assertEqual(command[2], '-L')
+                return ''.join(f'\t{name} (compatibility version 1.0.0, current version 1.0.0)\n' for name in names)
+
+            with patch.object(sys, 'platform', 'darwin'), patch.object(subprocess, 'check_output', otool):
+                wheel.inspect_dependencies(Path('_native.abi3.so'))
+
+        inspect(module, module, '/usr/lib/libiconv.2.dylib', system)
+        inspect('', system)
+        with self.assertRaises(ValueError):
+            inspect(module, module)
+        with self.assertRaises(ValueError):
+            inspect(module, module, system, vendor)
+        with self.assertRaises(ValueError):
+            inspect('', vendor, system)
+
     def test_foreign_wheels_and_unexpected_files_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = (wheel.PACKAGE / 'Cargo.toml').read_text(encoding='utf-8')
