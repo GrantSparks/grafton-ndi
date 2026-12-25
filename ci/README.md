@@ -139,6 +139,16 @@ To update the pinned wheel tools, edit [the direct requirements](python-wheel.in
 and regenerate the hash lock with
 `uv pip compile --python 3.13 --only-binary=:all: --universal --no-annotate --generate-hashes --no-header ci/python-wheel.in -o ci/python-wheel.txt`.
 
+Only the optimized Linux build installs the separate [Zig pin](python-zig.txt).
+When changing it, hash the Linux x86-64 tool wheel and update that one lock.
+Maturin targets manylinux 2.17. CI checks both filename and internal tags,
+the extension's versioned glibc imports, its linked libraries and the stable
+Python ABI. A candidate also installs the exact same wheel in the pinned
+manylinux2014 image on CPython 3.11 and 3.15. The image has network access
+disabled and receives only read-only mounts of the wheels, tests and
+[baseline script](python-baseline.sh). This tests an older userspace on
+the runner's kernel.
+
 Only after the offline checks, stage the runtime and set the
 [runtime identity variables](#runtime-identity-and-compatibility). Verify
 [loopback isolation](#loopback-only-test-runs) before running the live cases.
@@ -150,8 +160,11 @@ export GRAFTON_NDI_REQUIRE_RUNTIME=1
 "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py"
 ```
 
-A manual CI run with the tag field blank exercises release checks even
-when a tag would reuse verified results. These include `loopback.py --soak`
+A push to `main` with a standalone `Python-Candidate: X.Y.Z` line in the
+head commit message selects all three optimized wheels and the candidate
+checks when `X.Y.Z` matches the Python package version. A manual CI run
+on `main` with the Rust tag field blank exercises these checks even when
+a push would reuse verified results. These include `loopback.py --soak`
 for repeated start and stop in one process and the HD/UHD benchmarks in
 [`benchmark.py`](../python/tests/benchmark.py) with the NumPy environment.
 Optimized non-PR builds archive the exact audited wheels before SDK

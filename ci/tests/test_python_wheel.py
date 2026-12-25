@@ -4,7 +4,6 @@ import json
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -15,6 +14,19 @@ import python_wheel as wheel
 
 
 class Selection(unittest.TestCase):
+    def test_candidate_checks_require_a_deliberate_main_run(self):
+        main = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main'}
+        message = f'Integrate the batch\n\nPython-Candidate: {wheel.package_version()}'
+        event = {'head_commit': {'message': message}}
+        self.assertTrue(wheel.candidate(main, event))
+        self.assertFalse(wheel.candidate(main, {'head_commit': {'message': message + '0'}}))
+        self.assertFalse(wheel.candidate(main, {}))
+        self.assertFalse(wheel.candidate(dict(main, GITHUB_EVENT_NAME='pull_request'), event))
+        self.assertFalse(wheel.candidate(dict(main, GITHUB_REF='refs/tags/v3.2.0'), event))
+        manual = dict(main, GITHUB_EVENT_NAME='workflow_dispatch')
+        self.assertTrue(wheel.candidate(manual, {'inputs': {'tag': ''}}))
+        self.assertFalse(wheel.candidate(manual, {'inputs': {'tag': 'v3.2.0'}}))
+
     def test_exactly_one_linux_owner_for_every_relevant_change(self):
         for path in ('src/finder.rs', 'src/sys/bindings.rs', 'src/sys/declarations.rs', 'build_apple.rs',
                      'python/src/receiver.rs', 'python/tests/scripted_async.py', 'python/pyproject.toml',
@@ -85,6 +97,13 @@ class Selection(unittest.TestCase):
 
 
 class Artifact(unittest.TestCase):
+    def test_linux_binary_floor(self):
+        wheel.check_glibc('Name: GLIBC_2.9\nName: GLIBC_2.17')
+        for invalid in ('', 'Name: GLIBC_PRIVATE', 'Name: GLIBC_ABI_DT_RELR', 'Name: GLIBC_2.17.1',
+                        'Name: GLIBC_2.9\nName: GLIBC_2.28'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                wheel.check_glibc(invalid)
+
     def test_macos_distinguishes_install_name_from_dependencies(self):
         module = '@rpath/grafton_ndi._native.abi3.so'
         system = '/usr/lib/libSystem.B.dylib'
@@ -111,16 +130,41 @@ class Artifact(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect('', vendor, system)
 
+    def archive(self, directory, tags, *, metadata=None, abi='cp311-abi3'):
+        dist = 'grafton_ndi-' + wheel.package_version()
+        path = Path(directory) / f'{dist}-{abi}-{".".join(tags)}.whl'
+        with zipfile.ZipFile(path, 'w') as archive:
+            for name in ('__init__.py', '_types.py', '_async.py', 'py.typed', '_native.abi3.so', '_native.pyi'):
+                archive.writestr('grafton_ndi/' + name, b'')
+            for name in ('METADATA', 'RECORD', 'licenses/LICENSE', 'sboms/grafton-ndi-python.cyclonedx.json'):
+                archive.writestr(dist + '.dist-info/' + name, b'')
+            if metadata is None:
+                metadata = [f'{abi}-{tag}' for tag in tags]
+            archive.writestr(dist + '.dist-info/WHEEL', ''.join(f'Tag: {tag}\n' for tag in metadata))
+        return path
+
+    def test_portable_wheel_needs_both_matching_tags(self):
+        supported = ['manylinux2014_x86_64', 'manylinux_2_17_x86_64']
+        with tempfile.TemporaryDirectory() as directory:
+            def verify(tags, **options):
+                path = self.archive(directory, tags, **options)
+                return wheel.wheel_extension(path, 'Linux', portable=True)
+
+            self.assertEqual(verify(supported), 'grafton_ndi/_native.abi3.so')
+            for tags in (supported[:1], supported[1:], [supported[0], 'manylinux_2_17_aarch64'],
+                         ['manylinux_2_34_x86_64'], ['linux_x86_64'], [*supported, 'linux_x86_64']):
+                with self.subTest(tags=tags), self.assertRaises(ValueError):
+                    verify(tags)
+            for metadata in ([], ['cp311-abi3-linux_x86_64'], ['cp311-abi3-' + supported[0]] * 2,
+                             ['cp310-abi3-' + tag for tag in supported]):
+                with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                    verify(supported, metadata=metadata)
+            with self.assertRaises(ValueError):
+                verify(supported, abi='cp311-cp311')
+
     def test_foreign_wheels_and_unexpected_files_fail(self):
         with tempfile.TemporaryDirectory() as directory:
-            manifest = (wheel.PACKAGE / 'Cargo.toml').read_text(encoding='utf-8')
-            dist = 'grafton_ndi-' + tomllib.loads(manifest)['package']['version']
-            path = Path(directory) / f'{dist}-cp311-abi3-manylinux_2_34_x86_64.whl'
-            with zipfile.ZipFile(path, 'w') as archive:
-                for name in ('__init__.py', '_types.py', '_async.py', 'py.typed', '_native.abi3.so', '_native.pyi'):
-                    archive.writestr('grafton_ndi/' + name, b'')
-                for name in ('WHEEL', 'METADATA', 'RECORD', 'licenses/LICENSE', 'sboms/grafton-ndi-python.cyclonedx.json'):
-                    archive.writestr(dist + '.dist-info/' + name, b'')
+            path = self.archive(directory, ['manylinux_2_34_x86_64'])
             self.assertEqual(wheel.wheel_extension(path, 'Linux'), 'grafton_ndi/_native.abi3.so')
             with self.assertRaises(ValueError):
                 wheel.wheel_extension(path, 'Windows')

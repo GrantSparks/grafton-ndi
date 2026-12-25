@@ -304,6 +304,9 @@ def wheel_violations(rust):
             prereqs = named['Linux prerequisites']
             found += differs(f'{prefix} Memcheck installation', prereqs['env'].get('WHEEL_MODE'),
                              '${{ steps.wheel.outputs.mode }}')
+            live = named['Python discovery and media on isolated loopback']
+            found += differs(f'{prefix} candidate checks', live['env'].get('PYTHON_CANDIDATE'),
+                             '${{ steps.wheel.outputs.candidate }}')
         for label, name, version in [('floor', 'Install the CPython floor', '3.11'),
                                      ('latest', 'Install the newest supported CPython', '3.15')]:
             step = named.get(name, {})
@@ -327,6 +330,10 @@ def wheel_violations(rust):
             end = steps.index(named['Provision the SDK']) if job == 'sdk' else len(steps)
             if not build or not steps.index(build) < steps.index(upload) < end:
                 found.append(f'{prefix} wheel upload must follow offline tests and precede SDK provisioning')
+            if job == 'sdk':
+                baseline = named.get('Check the Python wheel on glibc 2.17')
+                if not baseline or not build or not steps.index(build) < steps.index(baseline) < steps.index(upload):
+                    found.append(f'{prefix} candidate baseline must run between build and upload')
     return found
 
 

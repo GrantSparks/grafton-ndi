@@ -722,6 +722,16 @@ jobs:
           PYTHON_FLOOR: ${{ steps.floor.outputs.python-path }}
           PYTHON_LATEST: ${{ steps.latest.outputs.python-path }}
         run: python ci/python_wheel.py build
+      - name: Check the Python wheel on glibc 2.17
+        if: steps.wheel.outputs.candidate == 'true'
+        timeout-minutes: 5
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:exec --workdir /tmp \
+            --volume "$RUNNER_TEMP/grafton-python/wheels:/wheels:ro" \
+            --volume "$PWD/python/tests:/tests:ro" \
+            --volume "$PWD/ci/python-baseline.sh:/test.sh:ro" \
+            --entrypoint /bin/bash \
+            quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd /test.sh
       - name: Preserve the tested Python wheel
         if: steps.wheel.outputs.mode == 'platform' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -769,11 +779,12 @@ jobs:
         timeout-minutes: 5
         env:
           GRAFTON_NDI_REQUIRE_RUNTIME: '1'
+          PYTHON_CANDIDATE: ${{ steps.wheel.outputs.candidate }}
         run: |
           root="$PWD"
           cd "$RUNNER_TEMP/grafton-python"
           "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py"
-          if [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          if [ "$PYTHON_CANDIDATE" = true ] || [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             "$root/ci/offline/linux.sh" "$PWD/arrays/bin/python" -I -m unittest discover -s "$root/python/tests" -p benchmark.py
             "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py" --soak
           fi

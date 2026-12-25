@@ -677,6 +677,17 @@ def obligations(msrv, features, miri_groups):
         condition="contains(matrix.package, 'advanced')",
     )
     table['rust.yml', 'sdk', 'Check the installed Python wheel'] = wheel_build
+    table['rust.yml', 'sdk', 'Check the Python wheel on glibc 2.17'] = Obligation(
+        r'''
+        docker run --rm --network none --read-only --tmpfs /tmp:exec --workdir /tmp \
+          --volume "$RUNNER_TEMP/grafton-python/wheels:/wheels:ro" \
+          --volume "$PWD/python/tests:/tests:ro" \
+          --volume "$PWD/ci/python-baseline.sh:/test.sh:ro" \
+          --entrypoint /bin/bash \
+          quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd /test.sh
+        ''',
+        condition="steps.wheel.outputs.candidate == 'true'",
+    )
     table['rust.yml', 'sdk', 'Provision the SDK'] = Obligation(
         r'''
         python ci/sdk.py install "$PACKAGE" --dest "$RUNNER_TEMP/ndi-sdk" --target "$TARGET" --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
@@ -703,7 +714,7 @@ def obligations(msrv, features, miri_groups):
         root="$PWD"
         cd "$RUNNER_TEMP/grafton-python"
         "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py"
-        if [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+        if [ "$PYTHON_CANDIDATE" = true ] || [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
           "$root/ci/offline/linux.sh" "$PWD/arrays/bin/python" -I -m unittest discover -s "$root/python/tests" -p benchmark.py
           "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py" --soak
         fi

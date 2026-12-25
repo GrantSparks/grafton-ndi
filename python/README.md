@@ -18,10 +18,17 @@ round trips. Option constants expose their stable symbolic `name`.
 
 ## Install
 
-Use a binary wheel for standard, GIL-enabled CPython 3.11 through 3.15.
-The initial targets are Linux x86-64 with glibc, Windows x64 and macOS arm64.
-Check the platform tag on the wheel for its OS or glibc floor. PyPy, free-threaded
-CPython and other architectures are outside this support policy.
+Python 0.2.0 embeds grafton-ndi 3.2.0. Use the `cp311-abi3` wheel for
+standard, GIL-enabled CPython 3.11 through 3.15 on Linux x86-64 (glibc
+2.17 or later), Windows x64 or macOS 11+ arm64. PyPy, free-threaded CPython
+and other architectures are outside this support policy.
+
+The Linux base wheel carries both `manylinux2014` and `manylinux_2_17`
+tags. It needs neither NumPy nor the NDI runtime for offline work. The
+optional NumPy extra requires a separate compatible wheel. NumPy 2.2.6
+works with CPython 3.11 on glibc 2.17. On CPython 3.15 the tested NumPy
+2.5.5 wheel requires glibc 2.27 or later. Use a newer userspace for
+arrays when your interpreter has no compatible NumPy binary.
 
 Download and unzip the matching `grafton-ndi-python-OS-ARCH-ATTEMPT` artifact
 from a successful [CI run](https://github.com/GrantSparks/grafton-ndi/actions/workflows/rust.yml)
@@ -43,6 +50,10 @@ It does not include NDI libraries or SDK headers.
 
 Import, source construction and local frame operations work offline. Before
 the first live operation, install an [NDI 6 runtime](https://ndi.video/for-developers/ndi-sdk/).
+The runtime and its dependencies have their own system requirements.
+Linux loopback checks use Standard 6.4.0.2 with the host's Avahi client and
+common libraries (`libavahi-client.so.3` and `libavahi-common.so.3`).
+The wheel's glibc floor covers the extension only.
 The Rust loader checks the executable's directory, an absolute
 `NDI_RUNTIME_DIR_V6`, then platform loader locations. `NDI_SDK_DIR` selects
 build inputs for other Rust configurations and has no role in wheel runtime
