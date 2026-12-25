@@ -10,6 +10,9 @@ When migrating from 0.1.0, keep every open async handle on its original
 event loop. Replace an empty receiver target with `None` at construction
 or an explicit `disconnect()` on a live receiver. Synchronous waits now
 let main-thread signal handlers run between bounded attempts.
+Use `None` for synthesized timecodes and replace any flags in numeric
+arguments with actual counts, rates, ticks or seconds. Out-of-range waits
+consistently raise `InvalidTimeoutError`, including extremely large integers.
 
 ## Install
 
@@ -86,8 +89,9 @@ distinct. Omit `groups` and `extra_ips` to inherit the runtime configuration.
 An explicit list replaces that setting and must have at least one nonempty
 element without commas or NULs.
 
-Waits take finite seconds from 0 through 4,294,967.294. Invalid waits raise
-`InvalidTimeoutError`. Zero makes one nonblocking attempt and may miss a
+Waits take finite seconds from 0 through 4,294,967.294. Negative, nonfinite or
+overflowing durations raise `InvalidTimeoutError`. A boolean raises `TypeError`.
+Zero makes one nonblocking attempt and may miss a
 busy snapshot lock. Lock contention consumes the budget. Native work and
 copying may finish later. A snapshot or accumulated result exceeding the
 [Rust discovery limits](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/usage.md#discover-sources)
@@ -170,7 +174,15 @@ raises `ConnectionLostError`. Invalid incoming media raises `MalformedMediaError
 `timecode` and `timestamp` are signed 100 ns ticks. `None` represents a
 synthesized timecode request or an undefined timestamp. The source determines
 the timestamp origin. Compare only timestamps with a known common origin.
-`frame_rate` is a `fractions.Fraction`.
+For video, audio and standalone metadata, omit `timecode` or pass `None`
+for synthesis. Explicit ticks range from `-2**63` to `2**63 - 2`. The
+SDK reserves `2**63 - 1`, which raises `ValueError` when supplied explicitly.
+Integers outside the signed 64-bit range raise `OverflowError`.
+
+`frame_rate` accepts an integer or `fractions.Fraction` and reads back as
+a `Fraction`. Numeric media parameters and channel indices reject Python
+booleans with `TypeError`. Boolean options such as `allow_video_fields` keep
+their usual meaning.
 
 Standalone metadata is strict UTF-8 text with a timecode. Invalid standalone
 text fails capture. Missing or unreadable attached metadata leaves pixels and

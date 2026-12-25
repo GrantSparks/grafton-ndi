@@ -4,7 +4,6 @@ use pyo3::{
     exceptions::{PyBufferError, PyException, PyValueError},
     prelude::*,
 };
-use std::time::Duration;
 
 macro_rules! exceptions {
     ($($name:ident: $base:ident, $doc:literal;)+) => {
@@ -49,22 +48,6 @@ pub fn translate(error: Error) -> PyErr {
         Error::InvalidInput(_) | Error::InvalidCString(_) => PyValueError::new_err(message),
         _ => NdiError::new_err(message),
     }
-}
-
-/// Only an explicit zero is a poll, even below Duration's resolution.
-pub fn seconds(value: f64) -> PyResult<Duration> {
-    if !(0.0..=grafton_ndi::MAX_TIMEOUT.as_secs_f64()).contains(&value) {
-        return Err(InvalidTimeoutError::new_err(format!(
-            "timeout must be finite and between 0 and {} seconds",
-            grafton_ndi::MAX_TIMEOUT.as_secs_f64()
-        )));
-    }
-    let duration = Duration::from_secs_f64(value);
-    Ok(if value > 0.0 {
-        duration.max(Duration::from_nanos(1))
-    } else {
-        duration
-    })
 }
 
 /// A rejected caller buffer is an input error, distinct from malformed captured media.

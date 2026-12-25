@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import grafton_ndi as ndi
-from scripted import await_gate, log, runtime
+from scripted import INVALID_WAITS, await_gate, log, runtime
 
 
 def interrupt_at_gate(call, entered="entered", release="release"):
@@ -184,6 +184,36 @@ class Discovery(unittest.TestCase):
 
 
 class Media(unittest.TestCase):
+    def test_invalid_waits_before_submission(self):
+        os.environ["GRAFTON_FAKE_CONNECTION_GATE"] = str(Path.cwd())
+        Path("release").touch()
+        with (
+            runtime() as rt,
+            ndi.Finder(runtime=rt) as finder,
+            ndi.Receiver(runtime=rt) as rx,
+            ndi.Sender("wait", runtime=rt) as tx,
+        ):
+            before = log()
+            for wait in (
+                ndi.find_sources,
+                finder.find_sources,
+                lambda duration: finder.find_source_by_name("missing", duration),
+                rx.capture_video,
+                rx.capture_audio,
+                rx.capture_metadata,
+                rx.capture_any,
+                rx.next_event,
+                rx.wait_for_source_name_change,
+                tx.wait_for_connection,
+            ):
+                for duration, error in INVALID_WAITS:
+                    with self.assertRaises(error):
+                        wait(duration)
+            self.assertEqual(log(), before)
+            for duration in (0, 1e-15):
+                self.assertIsNone(rx.capture_video(duration))
+            self.assertEqual(sum(s.startswith("capture:") for s in log()), 2)
+
     def test_interrupt_sender_wait(self):
         os.environ["GRAFTON_FAKE_CONNECTION_GATE"] = str(Path.cwd())
         with runtime() as rt, ndi.Sender("sender", runtime=rt) as tx:

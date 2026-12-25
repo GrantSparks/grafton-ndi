@@ -26,6 +26,14 @@ def log() -> list[str]:
     return path.read_text().splitlines() if path.exists() else []
 
 
+INVALID_WAITS = (
+    (False, TypeError),
+    (True, TypeError),
+    (10**400, ndi.InvalidTimeoutError),
+    (-(10**400), ndi.InvalidTimeoutError),
+)
+
+
 def runtime() -> ndi.Runtime:
     return ndi.Runtime(library_path=Path(os.environ["GRAFTON_TEST_RUNTIME"]))
 

@@ -1,8 +1,9 @@
 use crate::{
     discovery::Source,
-    error::{seconds, NdiError},
+    error::NdiError,
     formats::{Bandwidth, ColorFormat},
     handle::{context_manager, interruptible, Handle},
+    input::{extract_seconds, seconds},
     media::{AudioFrame, MetadataFrame, VideoFrame},
     runtime::{with_runtime, Runtime},
 };
@@ -208,7 +209,11 @@ impl Receiver {
 
     /// Wait once for any medium or coalesced receiver event.
     #[pyo3(signature = (timeout=1.0))]
-    fn capture_any(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Item>> {
+    fn capture_any(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Option<Item>> {
         let wait = seconds(timeout)?;
         self.wait(py, |rx| rx.capture_any(wait))?
             .map(Item::try_from)
@@ -217,7 +222,11 @@ impl Receiver {
 
     /// Capture one owned video frame, retaining only active pixels.
     #[pyo3(signature = (timeout=1.0))]
-    fn capture_video(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<VideoFrame>> {
+    fn capture_video(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Option<VideoFrame>> {
         let wait = seconds(timeout)?;
         self.wait(py, |rx| rx.capture_video(wait))?
             .map(VideoFrame::owned)
@@ -226,7 +235,11 @@ impl Receiver {
 
     /// Capture one owned planar audio frame.
     #[pyo3(signature = (timeout=1.0))]
-    fn capture_audio(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<AudioFrame>> {
+    fn capture_audio(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Option<AudioFrame>> {
         let wait = seconds(timeout)?;
         self.wait(py, |rx| rx.capture_audio(wait))?
             .map(AudioFrame::owned)
@@ -235,7 +248,11 @@ impl Receiver {
 
     /// Capture one standalone UTF-8 metadata frame.
     #[pyo3(signature = (timeout=1.0))]
-    fn capture_metadata(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<MetadataFrame>> {
+    fn capture_metadata(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Option<MetadataFrame>> {
         let wait = seconds(timeout)?;
         Ok(self
             .wait(py, |rx| rx.capture_metadata(wait))?
@@ -244,7 +261,11 @@ impl Receiver {
 
     /// Consume an event. Competes with capture_any for coalesced notifications.
     #[pyo3(signature = (timeout=0.0))]
-    fn next_event(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Event>> {
+    fn next_event(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Option<Event>> {
         let wait = seconds(timeout)?;
         self.wait(py, |rx| rx.next_event(wait))?
             .map(Event::try_from)
@@ -256,7 +277,7 @@ impl Receiver {
     fn wait_for_source_name_change(
         &self,
         py: Python<'_>,
-        timeout: f64,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
     ) -> PyResult<Option<SourceNameChange>> {
         let wait = seconds(timeout)?;
         self.wait(py, |rx| rx.wait_for_source_name_change(wait))?

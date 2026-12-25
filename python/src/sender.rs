@@ -1,7 +1,7 @@
 use crate::{
     discovery::Source,
-    error::seconds,
     handle::{context_manager, interruptible, Handle},
+    input::{extract_seconds, seconds},
     media::{AudioFrame, MetadataFrame, VideoFrame},
     runtime::{with_runtime, Runtime},
 };
@@ -60,7 +60,11 @@ impl Sender {
 
     /// Return a positive count after connection, or None on timeout.
     #[pyo3(signature = (timeout=1.0))]
-    fn wait_for_connection(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<u32>> {
+    fn wait_for_connection(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Option<u32>> {
         let wait = seconds(timeout)?;
         Ok(self
             .0

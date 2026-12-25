@@ -64,6 +64,64 @@ def audio(data, **overrides):
 
 
 class Buffers(unittest.TestCase):
+    def test_explicit_timecodes(self):
+        for factory, data in (
+            (video, bytes(32)),
+            (audio, array("f", range(4))),
+            (ndi.MetadataFrame, "<m/>"),
+        ):
+            with self.subTest(factory=factory):
+                self.assertIsNone(factory(data).timecode)
+                self.assertIsNone(factory(data, timecode=None).timecode)
+                for ticks in (-(2**63), -1, 0, 2**63 - 2):
+                    self.assertEqual(factory(data, timecode=ticks).timecode, ticks)
+                with self.assertRaisesRegex(ValueError, "None"):
+                    factory(data, timecode=2**63 - 1)
+                for ticks in (-(2**63) - 1, 2**63):
+                    with self.assertRaises(OverflowError):
+                        factory(data, timecode=ticks)
+                with self.assertRaises(TypeError):
+                    factory(data, timecode=False)
+
+    def test_numeric_arguments_reject_flags(self):
+        for key in (
+            "width",
+            "height",
+            "picture_aspect_ratio",
+            "line_stride_bytes",
+            "frame_rate",
+        ):
+            with self.subTest(key=key), self.assertRaises(TypeError):
+                video(bytes(32), **{key: True})
+        samples = array("f", range(4))
+        for key in (
+            "sample_rate",
+            "channels",
+            "samples_per_channel",
+            "channel_stride_bytes",
+        ):
+            with self.subTest(key=key), self.assertRaises(TypeError):
+                audio(samples, **{key: True})
+        with self.assertRaises(TypeError):
+            audio(samples).channel(False)
+
+    def test_frame_rate_components(self):
+        class Broken:
+            @property
+            def numerator(self):
+                raise LookupError("reading numerator")
+
+        class BadFraction:
+            numerator = 1
+            denominator = True
+
+        with self.assertRaisesRegex(LookupError, "reading numerator"):
+            video(bytes(32), frame_rate=Broken())
+        with self.assertRaises(TypeError):
+            video(bytes(32), frame_rate=BadFraction())
+        for rate in (25, Fraction(60_000, 1001)):
+            self.assertEqual(video(bytes(32), frame_rate=rate).frame_rate, rate)
+
     def test_read_only_flags_and_shared_storage(self):
         frame = video(bytes(range(32)))
         (plane,) = frame.planes

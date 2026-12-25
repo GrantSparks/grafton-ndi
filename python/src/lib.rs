@@ -9,6 +9,7 @@ mod discovery;
 mod error;
 mod formats;
 mod handle;
+mod input;
 mod media;
 mod receiver;
 mod runtime;

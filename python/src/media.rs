@@ -3,18 +3,15 @@ use crate::{
     buffer::{self, Export, Layout, Sample},
     error::{invalid_input, UnsupportedLayoutError},
     formats::{MetadataStatus, PixelFormat, PlanePacking, ScanType},
+    input::{explicit_timecode, frame_rate, number},
 };
 use grafton_ndi as ndi;
 use pyo3::{
-    exceptions::{PyIndexError, PyTypeError, PyValueError},
+    exceptions::{PyIndexError, PyValueError},
     prelude::*,
     types::{PyMemoryView, PySlice},
 };
 use std::sync::Arc;
-
-fn timecode(ticks: Option<i64>) -> ndi::Timecode {
-    ticks.map(ndi::Timecode::from_ticks).unwrap_or_default()
-}
 
 fn ticks(value: ndi::Timecode) -> Option<i64> {
     (value != ndi::Timecode::SYNTHESIZE).then(|| value.ticks())
@@ -199,14 +196,14 @@ impl VideoFrame {
     )]
     fn from_buffer(
         data: &Bound<'_, PyAny>,
-        width: u32,
-        height: u32,
+        #[pyo3(from_py_with = number)] width: u32,
+        #[pyo3(from_py_with = number)] height: u32,
         pixel_format: PixelFormat,
-        frame_rate: Option<&Bound<'_, PyAny>>,
-        line_stride_bytes: Option<usize>,
+        #[pyo3(from_py_with = frame_rate)] frame_rate: Option<ndi::FrameRate>,
+        #[pyo3(from_py_with = number)] line_stride_bytes: Option<usize>,
         scan: Option<ScanType>,
-        picture_aspect_ratio: f32,
-        timecode: Option<i64>,
+        #[pyo3(from_py_with = number)] picture_aspect_ratio: f32,
+        #[pyo3(from_py_with = explicit_timecode)] timecode: Option<ndi::Timecode>,
         metadata: Option<String>,
     ) -> PyResult<Self> {
         let format = ndi::PixelFormat::from(pixel_format);
@@ -222,17 +219,9 @@ impl VideoFrame {
             .picture_aspect_ratio(
                 ndi::PictureAspectRatio::new(picture_aspect_ratio).map_err(invalid_input)?,
             )
-            .timecode(self::timecode(timecode));
+            .timecode(timecode.unwrap_or_default());
         if let Some(rate) = frame_rate {
-            let part = |key| {
-                rate.getattr(key)
-                    .map_err(|_| PyTypeError::new_err("frame_rate must be a Fraction or integer"))?
-                    .extract::<u32>()
-            };
-            builder = builder.frame_rate(
-                ndi::FrameRate::new(part("numerator")?, part("denominator")?)
-                    .map_err(invalid_input)?,
-            );
+            builder = builder.frame_rate(rate);
         }
         if let Some(text) = metadata {
             builder = builder.metadata(text);
@@ -379,11 +368,11 @@ impl AudioFrame {
     #[pyo3(signature = (data, *, sample_rate, channels, samples_per_channel, channel_stride_bytes=None, timecode=None, metadata=None))]
     fn from_buffer(
         data: &Bound<'_, PyAny>,
-        sample_rate: u32,
-        channels: u32,
-        samples_per_channel: u32,
-        channel_stride_bytes: Option<usize>,
-        timecode: Option<i64>,
+        #[pyo3(from_py_with = number)] sample_rate: u32,
+        #[pyo3(from_py_with = number)] channels: u32,
+        #[pyo3(from_py_with = number)] samples_per_channel: u32,
+        #[pyo3(from_py_with = number)] channel_stride_bytes: Option<usize>,
+        #[pyo3(from_py_with = explicit_timecode)] timecode: Option<ndi::Timecode>,
         metadata: Option<String>,
     ) -> PyResult<Self> {
         let extent = ndi::AudioFormat::Fltp
@@ -424,7 +413,7 @@ impl AudioFrame {
             .sample_rate(sample_rate)
             .num_channels(channels)
             .num_samples(samples_per_channel)
-            .timecode(self::timecode(timecode))
+            .timecode(timecode.unwrap_or_default())
             .data(samples);
         if let Some(text) = metadata {
             builder = builder.metadata(text);
@@ -457,7 +446,10 @@ impl AudioFrame {
     }
 
     /// Borrow a single channel as a one-dimensional read-only float32 memoryview.
-    fn channel(slf: Bound<'_, Self>, index: usize) -> PyResult<Bound<'_, PyAny>> {
+    fn channel(
+        slf: Bound<'_, Self>,
+        #[pyo3(from_py_with = number)] index: usize,
+    ) -> PyResult<Bound<'_, PyAny>> {
         let frame = &slf.get().inner;
         let channel = frame
             .channel_data(index)
@@ -488,11 +480,14 @@ pub struct MetadataFrame(pub ndi::MetadataFrame);
 impl MetadataFrame {
     #[new]
     #[pyo3(signature = (text, *, timecode=None))]
-    fn new(text: String, timecode: Option<i64>) -> PyResult<Self> {
+    fn new(
+        text: String,
+        #[pyo3(from_py_with = explicit_timecode)] timecode: Option<ndi::Timecode>,
+    ) -> PyResult<Self> {
         Ok(Self(
             ndi::MetadataFrame::new(text)
                 .map_err(|e| invalid_input(e.into_error()))?
-                .with_timecode(self::timecode(timecode)),
+                .with_timecode(timecode.unwrap_or_default()),
         ))
     }
 

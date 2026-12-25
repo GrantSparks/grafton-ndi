@@ -3,8 +3,9 @@
 //! results reach the bridge, after the worker has released any SDK guard.
 use crate::{
     discovery::{sources, Finder, Source},
-    error::{seconds, translate},
+    error::translate,
     handle::Handle,
+    input::{extract_seconds, seconds},
     media::{AudioFrame, MetadataFrame, VideoFrame},
     receiver::{Event, Item, Receiver, SourceNameChange},
 };
@@ -25,7 +26,11 @@ impl Finder {
         })
     }
 
-    fn _find_sources<'py>(&self, py: Python<'py>, timeout: f64) -> PyResult<Bound<'py, PyAny>> {
+    fn _find_sources<'py>(
+        &self,
+        py: Python<'py>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let wait = seconds(timeout)?;
         let finder = self.0.open()?;
         future_into_py(py, async move {
@@ -41,7 +46,7 @@ impl Finder {
         &self,
         py: Python<'py>,
         name: String,
-        timeout: f64,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
     ) -> PyResult<Bound<'py, PyAny>> {
         let wait = seconds(timeout)?;
         let finder = self.0.open()?;
@@ -85,7 +90,11 @@ impl Watch {
         })
     }
 
-    fn wait_for_change<'py>(&self, py: Python<'py>, timeout: f64) -> PyResult<Bound<'py, PyAny>> {
+    fn wait_for_change<'py>(
+        &self,
+        py: Python<'py>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let wait = seconds(timeout)?;
         let mut cursor = self.0.open()?;
         future_into_py(py, async move {
@@ -102,7 +111,7 @@ macro_rules! receiver_waits {
     ($($method:ident => $operation:ident, $convert:expr;)+) => {
         #[pymethods]
         impl Receiver {
-            $(fn $method<'py>(&self, py: Python<'py>, timeout: f64) -> PyResult<Bound<'py, PyAny>> {
+            $(fn $method<'py>(&self, py: Python<'py>, #[pyo3(from_py_with = extract_seconds)] timeout: f64) -> PyResult<Bound<'py, PyAny>> {
                 let wait = seconds(timeout)?;
                 let receiver = self.0.open()?;
                 future_into_py(py, async move {

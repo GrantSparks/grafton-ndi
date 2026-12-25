@@ -9,7 +9,7 @@ import weakref
 from pathlib import Path
 
 import grafton_ndi as ndi
-from scripted import await_gate, log, runtime
+from scripted import INVALID_WAITS, await_gate, log, runtime
 
 
 async def observed(event: str, count: int = 1) -> None:
@@ -31,6 +31,32 @@ def captures():
 class Async(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.runtime = self.enterContext(runtime())
+
+    async def test_invalid_waits_before_submission(self):
+        async with (
+            ndi.AsyncFinder(runtime=self.runtime) as finder,
+            finder.watch() as watch,
+            ndi.AsyncReceiver(runtime=self.runtime) as rx,
+        ):
+            before = log()
+            for wait in (
+                finder.find_sources,
+                lambda duration: finder.find_source_by_name("missing", duration),
+                watch.wait_for_change,
+                rx.capture_video,
+                rx.capture_audio,
+                rx.capture_metadata,
+                rx.capture_any,
+                rx.next_event,
+                rx.wait_for_source_name_change,
+                lambda duration: anext(rx.items(duration)),
+            ):
+                for duration, error in INVALID_WAITS:
+                    with self.assertRaises(error):
+                        await wait(duration)
+            self.assertEqual(log(), before)
+            self.assertFalse(await watch.wait_for_change(0))
+            self.assertIsNone(await rx.capture_any(0))
 
     async def test_foreign_loop_cannot_close(self):
         async with ndi.AsyncReceiver(runtime=self.runtime) as rx:

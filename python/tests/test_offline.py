@@ -41,6 +41,8 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(ndi.RuntimeLoadError, "NDI_RUNTIME_DIR_V6"):
             ndi.Runtime(library_path=Path.cwd() / "no-such-ndi-library")
         for timeout in (
+            10**400,
+            -(10**400),
             -0.1,
             float("nan"),
             float("inf"),
@@ -53,6 +55,9 @@ class Offline(unittest.TestCase):
                 self.assertRaises(ndi.InvalidTimeoutError),
             ):
                 ndi.find_sources(timeout=timeout)
+        for flag in (True, False):
+            with self.assertRaises(TypeError):
+                ndi.find_sources(flag)
 
     def test_empty_targets_before_runtime_selection(self):
         for target in (ndi.Source(""), ndi.Source("", "")):

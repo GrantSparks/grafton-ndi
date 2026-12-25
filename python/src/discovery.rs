@@ -1,6 +1,7 @@
 use crate::{
-    error::{seconds, translate},
+    error::translate,
     handle::{context_manager, deliver, interruptible, Handle},
+    input::{extract_seconds, seconds},
     runtime::{with_runtime, Runtime},
 };
 use grafton_ndi as ndi;
@@ -106,7 +107,11 @@ impl Finder {
 
     /// Collect distinct descriptors over the full window in seconds. Zero polls once.
     #[pyo3(signature = (timeout=2.0))]
-    fn find_sources(&self, py: Python<'_>, timeout: f64) -> PyResult<Vec<Source>> {
+    fn find_sources(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
+    ) -> PyResult<Vec<Source>> {
         let wait = seconds(timeout)?;
         self.0
             .wait(py, |owner| interruptible(owner.finder()).find_sources(wait))
@@ -119,7 +124,7 @@ impl Finder {
         &self,
         py: Python<'_>,
         name: String,
-        timeout: f64,
+        #[pyo3(from_py_with = extract_seconds)] timeout: f64,
     ) -> PyResult<Option<Source>> {
         let wait = seconds(timeout)?;
         self.0
@@ -135,7 +140,7 @@ impl Finder {
 #[pyo3(signature = (timeout=2.0, *, show_local_sources=true, groups=None, extra_ips=None, runtime=None))]
 pub fn find_sources(
     py: Python<'_>,
-    timeout: f64,
+    #[pyo3(from_py_with = extract_seconds)] timeout: f64,
     show_local_sources: bool,
     groups: Option<Vec<String>>,
     extra_ips: Option<Vec<String>>,
