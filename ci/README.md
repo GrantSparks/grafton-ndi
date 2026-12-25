@@ -180,12 +180,12 @@ set of wheels. Use a full candidate run as described above. An ordinary
 smoke check or reuse of a verified tree cannot supply release artifacts.
 
 From a clean checkout of the tested commit, use Python 3.11+ and an
-authenticated GitHub CLI with read access. Set `run_id` to the successful
+authenticated GitHub CLI with read access. Set `RUN_ID` to the successful
 Actions run ID. The following dry run has no remote writes.
 
 ```sh
 out="$(mktemp -d)"
-python3 ci/python_release.py "$run_id" --output "$out/candidate"
+python3 ci/python_release.py "$RUN_ID" --output "$out/candidate"
 (cd "$out/candidate" && sha256sum --check SHA256SUMS)
 ```
 
@@ -200,7 +200,7 @@ Only after approval, a maintainer with release access can publish the
 reviewed set from the same checkout before the Actions artifacts expire.
 
 ```sh
-python3 ci/python_release.py "$run_id" --publish-reviewed "$out/candidate/manifest.json"
+python3 ci/python_release.py "$RUN_ID" --publish-reviewed "$out/candidate/manifest.json"
 ```
 
 This rechecks the run and compares the complete manifest before creating
