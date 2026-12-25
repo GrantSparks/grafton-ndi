@@ -196,7 +196,14 @@ def build(work, env):
                 raise ValueError(f'expected CPython {version}, got {actual}')
             offline(work, python)
     if runner == 'Linux':
-        run(tools, '-I', '-m', 'mypy', '--strict', '--python-executable', arrays, PACKAGE / 'examples', cwd=work)
+        # Imported site packages can hide stub diagnostics. Check the
+        # installed package as an explicit input in both environments.
+        for interpreter in (base, arrays):
+            installed = subprocess.check_output(
+                [interpreter, '-I', '-c', 'from pathlib import Path; import grafton_ndi; '
+                 'print(Path(grafton_ndi.__file__).parent)'], text=True, cwd=work).strip()
+            run(tools, '-I', '-m', 'mypy', '--strict', '--python-executable', interpreter,
+                installed, PACKAGE / 'examples', TESTS / 'typing_consumer.py', cwd=work)
         run(base, '-I', TESTS / 'scripted.py', cwd=work)
         run('valgrind', '--tool=memcheck', '--error-exitcode=99', '--leak-check=no',
             base, '-I', '-m', 'unittest', 'discover', '-s', TESTS, '-p', 'test_buffers.py', cwd=work)

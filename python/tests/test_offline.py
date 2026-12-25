@@ -11,6 +11,26 @@ import grafton_ndi as ndi
 
 
 class Offline(unittest.TestCase):
+    def test_output_only_types(self):
+        for cls in (
+            ndi.PixelFormat,
+            ndi.PlanePacking,
+            ndi.ScanType,
+            ndi.ColorFormat,
+            ndi.Bandwidth,
+            ndi.MetadataStatus,
+            ndi.ConnectionStats,
+            ndi.StatusChanged,
+            ndi.SourceChanged,
+            ndi.UnknownEvent,
+            ndi.SourceNameChange,
+            ndi.VideoFrame,
+            ndi.VideoPlane,
+            ndi.AudioFrame,
+        ):
+            with self.subTest(cls=cls), self.assertRaises(TypeError):
+                cls()
+
     def test_installed(self):
         self.assertEqual(ndi.__version__, version("grafton-ndi"))
         self.assertRegex(ndi.__rust_version__, r"^\d+\.\d+\.\d+$")

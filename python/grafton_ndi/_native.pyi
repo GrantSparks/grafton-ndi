@@ -4,10 +4,11 @@ from fractions import Fraction
 from os import PathLike
 from pathlib import Path
 from types import TracebackType
-from typing import ClassVar, Literal, Self, final
+from typing import ClassVar, Literal, Never, Self, final
 
-import numpy as np
-from numpy.typing import NDArray
+# Consumers without the optional extra still get all non-array types.
+import numpy as np  # type: ignore[import-not-found, unused-ignore]
+from numpy.typing import NDArray  # type: ignore[import-not-found, unused-ignore]
 from typing_extensions import Buffer
 
 from ._types import ReceiverEvent, ReceiverItem
@@ -101,8 +102,11 @@ class ConnectionLostError(NdiError): ...
 class MalformedMediaError(NdiError): ...
 class UnsupportedLayoutError(BufferError): ...
 
+class _Output:
+    def __new__(cls, _token: Never, /) -> Self: ...
+
 @final
-class PixelFormat:
+class PixelFormat(_Output):
     BGRA: ClassVar[PixelFormat]
     BGRX: ClassVar[PixelFormat]
     I420: ClassVar[PixelFormat]
@@ -126,7 +130,7 @@ class PixelFormat:
     def plane_count(self) -> int: ...
 
 @final
-class PlanePacking:
+class PlanePacking(_Output):
     ALPHA: ClassVar[PlanePacking]
     BGRA: ClassVar[PlanePacking]
     BGRX: ClassVar[PlanePacking]
@@ -139,14 +143,14 @@ class PlanePacking:
     UYVY: ClassVar[PlanePacking]
 
 @final
-class ScanType:
+class ScanType(_Output):
     FIELD0: ClassVar[ScanType]
     FIELD1: ClassVar[ScanType]
     INTERLACED: ClassVar[ScanType]
     PROGRESSIVE: ClassVar[ScanType]
 
 @final
-class ColorFormat:
+class ColorFormat(_Output):
     BEST: ClassVar[ColorFormat]
     BEST444: ClassVar[ColorFormat]
     BGRX_BGRA: ClassVar[ColorFormat]
@@ -156,7 +160,7 @@ class ColorFormat:
     UYVY_RGBA: ClassVar[ColorFormat]
 
 @final
-class Bandwidth:
+class Bandwidth(_Output):
     AUDIO_ONLY: ClassVar[Bandwidth]
     HIGHEST: ClassVar[Bandwidth]
     LOWEST: ClassVar[Bandwidth]
@@ -165,13 +169,16 @@ class Bandwidth:
     VIDEO_ONLY_LOWEST: ClassVar[Bandwidth]
 
 @final
-class MetadataStatus:
+class MetadataStatus(_Output):
     ABSENT: ClassVar[MetadataStatus]
     NOT_UTF8: ClassVar[MetadataStatus]
     TEXT: ClassVar[MetadataStatus]
     UNTERMINATED: ClassVar[MetadataStatus]
 
-class _TimedFrame(Buffer):
+class _Buffer(_Output, Buffer):
+    def __buffer__(self, flags: int, /) -> memoryview: ...
+
+class _TimedFrame(_Buffer):
     @property
     def timecode(self) -> int | None: ...
     @property
@@ -182,7 +189,7 @@ class _TimedFrame(Buffer):
     def metadata_status(self) -> MetadataStatus: ...
 
 @final
-class VideoPlane(Buffer):
+class VideoPlane(_Buffer):
     @property
     def packing(self) -> PlanePacking: ...
     @property
@@ -268,25 +275,25 @@ class MetadataFrame:
     def timecode(self) -> int | None: ...
 
 @final
-class StatusChanged:
+class StatusChanged(_Output):
     @property
     def connections(self) -> int: ...
 
 @final
-class SourceChanged: ...
+class SourceChanged(_Output): ...
 
 @final
-class UnknownEvent:
+class UnknownEvent(_Output):
     @property
     def code(self) -> int: ...
 
 @final
-class SourceNameChange:
+class SourceNameChange(_Output):
     @property
     def name(self) -> str | None: ...
 
 @final
-class ConnectionStats:
+class ConnectionStats(_Output):
     @property
     def connections(self) -> int: ...
     @property
@@ -309,7 +316,7 @@ class ConnectionStats:
     def metadata_frames_queued(self) -> int: ...
 
 @final
-class _Watch:
+class _Watch(_Output):
     def close(self) -> None: ...
     def current_sources(self) -> Future[tuple[_Watch, list[Source]]]: ...
     def wait_for_change(self, timeout: float) -> Future[tuple[_Watch, bool]]: ...

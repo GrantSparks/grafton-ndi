@@ -132,7 +132,8 @@ RUNNER_OS=Linux WHEEL_MODE=smoke python3.13 ci/python_wheel.py build
 For `WHEEL_MODE=platform`, also set `PYTHON_FLOOR` and `PYTHON_LATEST` to the
 paths of standard CPython 3.11 and 3.15 executables. Both modes audit one
 wheel, install it in clean environments with and without NumPy and run from
-outside the checkout. Linux checks the examples, runs the scripted SDK
+outside the checkout. Linux type-checks each installed package with the
+examples and a consumer fixture, runs the scripted SDK
 cases in separate processes and checks the buffer exporter under Memcheck.
 To update the pinned wheel tools, edit [the direct requirements](python-wheel.in)
 and regenerate the hash lock with
