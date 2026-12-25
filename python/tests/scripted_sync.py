@@ -1,7 +1,9 @@
 """Exercise synchronous discovery and capture against the Rust SDK stand-in."""
 
+import asyncio
 import gc
 import os
+import runpy
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -121,6 +123,20 @@ class Discovery(unittest.TestCase):
 
 
 class Media(unittest.TestCase):
+    def test_installed_examples(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "examples:video,video"
+        with runtime(), ndi.Sender("Examples", clock_video=True) as sender:
+            runpy.run_path(str(examples / "discover.py"), run_name="__main__")
+            source = ndi.Source("STUDIO (Camera)")
+            pixels = runpy.run_path(str(examples / "receive.py"))["snapshot"](source)
+            snapshot = runpy.run_path(str(examples / "async_receive.py"))["snapshot"]
+            frame = asyncio.run(snapshot(source))
+            runpy.run_path(str(examples / "send.py"))["send_clip"](sender)
+        self.assertEqual(pixels.shape, (2, 4, 4))
+        self.assertEqual(pixels.tobytes(), memoryview(frame).tobytes())
+        self.assertEqual(log().count("sender-send"), 90)
+
     def test_mixed(self):
         os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = (
             "mixed:video,planar,alpha,audio,metadata,status,source,unknown"

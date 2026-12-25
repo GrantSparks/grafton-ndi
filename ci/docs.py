@@ -564,7 +564,8 @@ class Snippet:
 def documents(root):
     return sorted(path for path in [root / 'README.md', root / 'CONTRIBUTING.md',
                                    root / 'CHANGELOG.md', root / 'ci/README.md',
-                                   root / 'examples/README.md', *root.glob('docs/**/*.md')]
+                                   root / 'examples/README.md', root / 'python/README.md',
+                                   *root.glob('docs/**/*.md')]
                   if path.is_file())
 
 
@@ -1087,7 +1088,7 @@ def guide_api_name_violations(root, directory):
     found = []
     for source in documents(root):
         relative = source.relative_to(root)
-        if (source.name == 'CHANGELOG.md' or relative == Path('docs/api-conventions.md')
+        if (source.name == 'CHANGELOG.md' or relative in (Path('docs/api-conventions.md'), Path('python/README.md'))
                 or (relative.parts[:2] == ('docs', 'migration') and relative not in (MIGRATION_GUIDE, MIGRATION_INDEX))):
             continue
         text = source.read_text(encoding='utf-8')

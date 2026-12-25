@@ -55,6 +55,14 @@ class Documentation(unittest.TestCase):
         self.write('docs/README.md', '# Guide')
         self.assertEqual(self.check('[directory](docs/#guide)')[0], [])
 
+    def test_python_guide_links_are_checked_separately_from_rust_names(self):
+        self.write('target/doc/grafton_ndi/index.html', '<html></html>')
+        self.write('python/README.md', 'Use `to_numpy()` in [this example](examples/receive.py).')
+        errors, _ = docs.check(self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('missing target', errors[0])
+        self.assertEqual(docs.guide_api_name_violations(self.root, self.root / 'target/doc'), [])
+
     def test_release_links_require_a_tag_and_check_its_actual_content(self):
         self.write('docs/setup.md', '# Setup')
         prefix = docs.REPOSITORY + '/blob/v3.0.0/'

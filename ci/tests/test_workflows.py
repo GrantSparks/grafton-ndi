@@ -112,16 +112,18 @@ TRIGGERS = {
     }}},
 }
 # The actions each job uses, in order. The sdk job has SDK files on disk, so it has no
-# cache and only downloads the test pictures; the publish job holds the registry identity.
+# cache and its sole upload precedes SDK provisioning. The publish job holds the registry identity.
 ACTIONS = {
     'receiver-diagnostics.yml': {'probe': ['actions/checkout', 'actions/setup-python', 'dtolnay/rust-toolchain']},
     'rust.yml': {
         'lint': ['actions/checkout', 'actions/setup-python', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache', 'actions/upload-pages-artifact'],
-        'test': ['actions/checkout', 'actions/setup-python', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache'],
+        'test': ['actions/checkout', 'actions/setup-python', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache',
+                 'actions/setup-python', 'actions/setup-python', 'actions/upload-artifact'],
         'cross': ['actions/checkout', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache'],
         'miri': ['actions/checkout'],
         'hx-pictures': ['actions/checkout', 'actions/upload-artifact'],
-        'sdk': ['actions/checkout', 'actions/setup-python', 'dtolnay/rust-toolchain', 'actions/download-artifact'],
+        'sdk': ['actions/checkout', 'actions/setup-python', 'dtolnay/rust-toolchain', 'actions/download-artifact',
+                'actions/setup-python', 'actions/setup-python', 'actions/upload-artifact'],
         'verified-tree': ['actions/checkout'],
         'required-ci': ['actions/checkout', 'actions/upload-artifact'],
         'publish-release': './.github/workflows/publish.yml',
@@ -210,7 +212,7 @@ def violations(texts):
             + gate_violations(parsed['rust.yml']) + publish_violations(parsed['rust.yml'], parsed['publish.yml'])
             + docs_violations(parsed['rust.yml']) + memory_checker_violations(parsed['rust.yml'])
             + repeated_feature_violations(parsed['rust.yml'])
-            + sdk_input_violations(parsed['rust.yml'])
+            + sdk_input_violations(parsed['rust.yml']) + wheel_violations(parsed['rust.yml'])
             + source_consistency_violations(parsed, manifest, sdk.load_pins(),
                                             (ROOT / 'docs/setup.md').read_text(encoding='utf-8')))
 
@@ -282,6 +284,49 @@ def sdk_input_violations(rust):
     if (not re.fullmatch(r'\d+\.\d+\.\d+', pin.get('WINDOWS_LLVM_VERSION', ''))
             or not re.fullmatch(r'[0-9a-f]{64}', pin.get('WINDOWS_LLVM_SHA256', ''))):
         found.append('rust.yml: Windows libclang needs a version and SHA-256 pin')
+    return found
+
+
+def wheel_violations(rust):
+    """Allow one public wheel upload per host, strictly before SDK provisioning."""
+    found = []
+    for job in ('test', 'sdk'):
+        steps = rust['jobs'][job]['steps']
+        named = {step.get('name'): step for step in steps}
+        select = named.get('Select Python wheel checks', {})
+        build = named.get('Check the installed Python wheel', {})
+        prefix = f'rust.yml: Python {job}'
+        found += differs(f'{prefix} selection output', select.get('id'), 'wheel')
+        if job == 'test':
+            found += differs(f'{prefix} SDK eligibility', select.get('env'), {
+                'SDK_ELIGIBLE': "${{ vars.NDI_CI_RELEASED == 'true' && " + SECRETS_AVAILABLE + ' }}'})
+        else:
+            prereqs = named['Linux prerequisites']
+            found += differs(f'{prefix} Memcheck installation', prereqs['env'].get('WHEEL_MODE'),
+                             '${{ steps.wheel.outputs.mode }}')
+        for label, name, version in [('floor', 'Install the CPython floor', '3.11'),
+                                     ('latest', 'Install the newest supported CPython', '3.15')]:
+            step = named.get(name, {})
+            found += differs(f'{prefix} {label} interpreter',
+                             (step.get('id'), step.get('if'), step.get('with')),
+                             (label, "steps.wheel.outputs.mode == 'platform'",
+                              {'python-version': version, 'update-environment': 'false'}))
+        found += differs(f'{prefix} build inputs', build.get('env'), {
+            'WHEEL_MODE': '${{ steps.wheel.outputs.mode }}',
+            'PYTHON_FLOOR': '${{ steps.floor.outputs.python-path }}',
+            'PYTHON_LATEST': '${{ steps.latest.outputs.python-path }}'})
+        uploads = [step for step in steps if step.get('uses', '').startswith('actions/upload-artifact@')]
+        found += differs(f'{prefix} wheel uploads', len(uploads), 1)
+        for upload in uploads:
+            found += differs(f'{prefix} wheel upload condition', upload.get('if'),
+                             "steps.wheel.outputs.mode == 'platform' && github.event_name != 'pull_request'")
+            found += differs(f'{prefix} wheel artifact', upload.get('with'), {
+                'name': 'grafton-ndi-python-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}',
+                'path': '${{ runner.temp }}/grafton-python/wheels/*.whl',
+                'if-no-files-found': 'error', 'retention-days': '14'})
+            end = steps.index(named['Provision the SDK']) if job == 'sdk' else len(steps)
+            if not build or not steps.index(build) < steps.index(upload) < end:
+                found.append(f'{prefix} wheel upload must follow offline tests and precede SDK provisioning')
     return found
 
 
@@ -748,6 +793,16 @@ class Rules(unittest.TestCase):
     def test_workflows_break_no_rule(self):
         self.assertEqual(violations(read_workflows()), [])
 
+    def test_wheel_output_cannot_include_private_sdk_files(self):
+        workflow = workflows.load(read_workflows()['rust.yml'])
+        steps = workflow['jobs']['sdk']['steps']
+        upload = next(step for step in steps if step.get('name') == 'Preserve the tested Python wheel')
+        upload['with']['path'] = '${{ runner.temp }}/*'
+        self.assertTrue(any('wheel artifact' in error for error in wheel_violations(workflow)))
+        steps.remove(upload)
+        steps.append(upload)
+        self.assertTrue(any('precede SDK provisioning' in error for error in wheel_violations(workflow)))
+
     def test_every_wrong_edit_is_reported(self):
         texts = read_workflows()
         self.assertEqual(len({name for name, *_ in WRONG_EDITS}), len(WRONG_EDITS))
@@ -966,6 +1021,7 @@ class SdkJob(unittest.TestCase):
                 self.assertTrue(step.get('if', '').startswith('${{ ' + ROW_READY),
                                 f"{step['name']} runs on {step.get('if')!r}")
         self.assertEqual({step['name']: step['if'] for step in after if 'matrix.' in step['if']}, {
+            'Python discovery and media on isolated loopback': when("matrix.name == 'linux-x64 standard-6.4' && steps.wheel.outputs.mode != ''"),
             'Tests against the real runtime, all features': when("matrix.role == 'primary'"),
             'Tests against the real runtime, no default features': when("matrix.role == 'primary'"),
             'Memcheck over SDK padding': when("matrix.name == 'linux-x64 standard-6.3.2'"),
@@ -1307,7 +1363,7 @@ class Repository(unittest.TestCase):
         lines = (ROOT / '.github' / 'CODEOWNERS').read_text(encoding='utf-8').splitlines()
         owned = {line.split()[0]: line.split()[1:] for line in lines if line.strip() and not line.startswith('#')}
         self.assertEqual(set(owned), {'/.github/', '/ci/', '/scripts/', '/.cargo/', '/rust-toolchain.toml',
-                                      '/Cargo.toml', '/Cargo.lock', '/xtask/'})
+                                      '/Cargo.toml', '/Cargo.lock', '/python/', '/xtask/'})
         self.assertEqual({owner for owners in owned.values() for owner in owners}, {'@GrantSparks'})
 
 

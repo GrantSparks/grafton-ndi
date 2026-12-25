@@ -108,6 +108,56 @@ threshold. This SDK-free measurement step is optional locally:
 GRAFTON_NDI_SIZES=64x64 GRAFTON_NDI_FORMATS=Bgra GRAFTON_NDI_CONTENTS=photographic GRAFTON_NDI_OUTPUTS=jpeg85 cargo test --locked --release --all-features --lib -- --ignored --test-threads=1
 ```
 
+### Python wheels
+
+[`python_wheel.py`](python_wheel.py) selects one Linux build for changes that
+can affect the [Python package](../python/README.md). The Standard 6.4 x64
+job owns it when SDK jobs run. Otherwise the Ubuntu test job runs the
+SDK-free checks. The existing draft and verified-tree decisions apply to
+both. Only a confirmed documentation-only or ignore-file diff can omit
+these steps. Packaging, ABI, loader or toolchain changes, an unknown diff
+and release checks use optimized builds and test the CPython version bounds.
+On SDK-eligible runs those builds also run in the Windows x64 and macOS
+arm64 test jobs, without an SDK.
+
+To reproduce the Linux smoke test, start with the pinned Rust toolchain,
+Clippy, rustfmt, Valgrind and CPython 3.13 with pip on a host without NDI
+installed. Use a fresh temporary directory outside the checkout.
+
+```sh
+export RUNNER_TEMP="$(mktemp -d)"
+RUNNER_OS=Linux WHEEL_MODE=smoke python3.13 ci/python_wheel.py build
+```
+
+For `WHEEL_MODE=platform`, also set `PYTHON_FLOOR` and `PYTHON_LATEST` to the
+paths of standard CPython 3.11 and 3.15 executables. Both modes audit one
+wheel, install it in clean environments with and without NumPy and run from
+outside the checkout. Linux checks the examples, runs the scripted SDK
+cases in separate processes and checks the buffer exporter under Memcheck.
+To update the pinned wheel tools, edit [the direct requirements](python-wheel.in)
+and regenerate the hash lock with
+`uv pip compile --python 3.13 --only-binary=:all: --universal --no-annotate --generate-hashes --no-header ci/python-wheel.in -o ci/python-wheel.txt`.
+
+Only after the offline checks, stage the runtime and set the
+[runtime identity variables](#runtime-identity-and-compatibility). Verify
+[loopback isolation](#loopback-only-test-runs) before running the live cases.
+
+```sh
+root="$PWD"
+cd "$RUNNER_TEMP/grafton-python"
+export GRAFTON_NDI_REQUIRE_RUNTIME=1
+"$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py"
+```
+
+A manual CI run with the tag field blank exercises release checks even
+when a tag would reuse verified results. These include `loopback.py --soak`
+for repeated start and stop in one process and the HD/UHD benchmarks in
+[`benchmark.py`](../python/tests/benchmark.py) with the NumPy environment.
+Optimized non-PR builds archive the exact audited wheels before SDK
+provisioning. Only use a successful run's artifacts and compare the wheel
+SHA-256 with the logged value. Artifacts expire after 14 days. Crate
+publication remains separate from Python distribution.
+
 ### Updating the Rust toolchain
 
 `rust-toolchain.toml` pins the release used by contributors and every stable CI

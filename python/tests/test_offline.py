@@ -61,3 +61,7 @@ class Offline(unittest.TestCase):
         with self.assertRaises(ModuleNotFoundError):
             frame.to_numpy()
         self.assertEqual(memoryview(frame).nbytes, 32)
+
+    def test_no_installed_runtime(self):
+        with self.assertRaisesRegex(ndi.RuntimeLoadError, "NDI_RUNTIME_DIR_V6"):
+            ndi.Runtime()

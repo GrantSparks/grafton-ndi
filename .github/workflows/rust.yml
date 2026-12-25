@@ -172,6 +172,7 @@ jobs:
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
           cargo audit --deny warnings
+          cargo audit --deny warnings --no-fetch --file python/Cargo.lock
 
   test:
     needs: verified-tree
@@ -187,6 +188,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verified-tree.outputs.release_commit || '' }}
+          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.13'
@@ -246,6 +248,43 @@ jobs:
           python3 ci/sdk_test_scope.py select --group encoder-padding --inventory "$inventory" --output "$selection"
           mapfile -t tests < "$selection"
           cargo test --locked --no-fail-fast --all-features --config "$runner" --lib -- --exact "${tests[@]}" --test-threads=1
+      - name: Select Python wheel checks
+        id: wheel
+        env:
+          SDK_ELIGIBLE: >-
+            ${{ vars.NDI_CI_RELEASED == 'true' && github.actor != 'dependabot[bot]' &&
+            (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: python ci/python_wheel.py select test
+      - name: Install the CPython floor
+        if: steps.wheel.outputs.mode == 'platform'
+        id: floor
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+          update-environment: false
+      - name: Install the newest supported CPython
+        if: steps.wheel.outputs.mode == 'platform'
+        id: latest
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.15'
+          update-environment: false
+      - name: Check the installed Python wheel
+        if: steps.wheel.outputs.mode != ''
+        timeout-minutes: 10
+        env:
+          WHEEL_MODE: ${{ steps.wheel.outputs.mode }}
+          PYTHON_FLOOR: ${{ steps.floor.outputs.python-path }}
+          PYTHON_LATEST: ${{ steps.latest.outputs.python-path }}
+        run: python ci/python_wheel.py build
+      - name: Preserve the tested Python wheel
+        if: steps.wheel.outputs.mode == 'platform' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: grafton-ndi-python-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/grafton-python/wheels/*.whl
+          if-no-files-found: error
+          retention-days: 14
 
   miri:
     needs: verified-tree
@@ -353,8 +392,8 @@ jobs:
   # the machine they were sent to, with administrator rights: the tests, every
   # build script and procedural macro in Cargo.lock, and whatever a step installs.
   #
-  # No dependency cache and no uploads: SDK files and the Advanced bindings
-  # generated into the target directory must stay on the runner.
+  # The only upload is the checked public wheel before provisioning. No
+  # dependency cache or upload may carry SDK files or generated bindings.
   sdk:
     name: sdk (${{ matrix.name }})
     needs: [verified-tree, hx-pictures]
@@ -561,6 +600,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verified-tree.outputs.release_commit || '' }}
+          fetch-depth: ${{ matrix.name == 'linux-x64 standard-6.4' && 2 || 1 }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.13'
@@ -569,16 +609,24 @@ jobs:
           toolchain: 1.100.0
           targets: ${{ matrix.target }}
           components: clippy, rustfmt
+      - name: Select Python wheel checks
+        id: wheel
+        if: matrix.name == 'linux-x64 standard-6.4'
+        run: python ci/python_wheel.py select sdk
       - name: Linux prerequisites
         if: runner.os == 'Linux'
         env:
           SDK_MATRIX_NAME: ${{ matrix.name }}
+          WHEEL_MODE: ${{ steps.wheel.outputs.mode }}
         run: |
           if [ "$SDK_MATRIX_NAME" = 'linux-x64 standard-6.3.2' ] || [ "$GRAFTON_NDI_RECEIVER_DIAGNOSTICS" = 1 ]; then
             # The SDK padding and receiver diagnostics need additional packages.
             ci/ubuntu-primary-archive.sh
           fi
           packages=(bubblewrap libavahi-client3)
+          if [ -n "$WHEEL_MODE" ]; then
+            packages+=(valgrind)
+          fi
           if [ "$TARGET" = 'i686-unknown-linux-gnu' ]; then
             sudo dpkg --add-architecture i386
             packages+=(gcc-multilib libc6-dev:i386 libavahi-client3:i386)
@@ -652,6 +700,36 @@ jobs:
             sha256sum "$pictures/quadrants-420.h264" "$pictures/chroma-444.hevc"
           fi
           echo "GRAFTON_NDI_HX_PICTURES=$pictures" >> "$GITHUB_ENV"
+      - name: Install the CPython floor
+        if: steps.wheel.outputs.mode == 'platform'
+        id: floor
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+          update-environment: false
+      - name: Install the newest supported CPython
+        if: steps.wheel.outputs.mode == 'platform'
+        id: latest
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.15'
+          update-environment: false
+      - name: Check the installed Python wheel
+        if: steps.wheel.outputs.mode != ''
+        timeout-minutes: 10
+        env:
+          WHEEL_MODE: ${{ steps.wheel.outputs.mode }}
+          PYTHON_FLOOR: ${{ steps.floor.outputs.python-path }}
+          PYTHON_LATEST: ${{ steps.latest.outputs.python-path }}
+        run: python ci/python_wheel.py build
+      - name: Preserve the tested Python wheel
+        if: steps.wheel.outputs.mode == 'platform' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: grafton-ndi-python-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/grafton-python/wheels/*.whl
+          if-no-files-found: error
+          retention-days: 14
       # The only step that is given the acquisition secrets. It exports
       # NDI_SDK_DIR and NDI_RUNTIME_DIR_V6 for the steps that follow, and copies
       # a row's `hx-driver` beside that runtime. The compatibility runs' baseline
@@ -686,6 +764,19 @@ jobs:
       # whatever the steps before it did, once the runner was shown to isolate:
       # a run then reports everything that is wrong with a row, not the first
       # thing.
+      - name: Python discovery and media on isolated loopback
+        if: ${{ !cancelled() && steps.isolation.outcome == 'success' && matrix.name == 'linux-x64 standard-6.4' && steps.wheel.outputs.mode != '' }}
+        timeout-minutes: 5
+        env:
+          GRAFTON_NDI_REQUIRE_RUNTIME: '1'
+        run: |
+          root="$PWD"
+          cd "$RUNNER_TEMP/grafton-python"
+          "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py"
+          if [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            "$root/ci/offline/linux.sh" "$PWD/arrays/bin/python" -I -m unittest discover -s "$root/python/tests" -p benchmark.py
+            "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py" --soak
+          fi
       - name: Tests against the real runtime, all features
         if: ${{ !cancelled() && steps.isolation.outcome == 'success' && matrix.role == 'primary' }}
         timeout-minutes: 20

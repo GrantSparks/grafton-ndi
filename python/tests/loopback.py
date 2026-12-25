@@ -219,5 +219,14 @@ if __name__ == "__main__":
                 timeout=60,
                 check=True,
             )
+    elif sys.argv[1:] == ["--soak"]:
+        # Exercise repeated destruction and reinitialization in one process,
+        # including event-loop shutdown with the shared Tokio runtime alive.
+        subprocess.run(
+            [sys.executable, "-I", __file__, "-v"]
+            + ["Loopback.test_mixed", "Loopback.test_cancel_and_reuse"] * 10,
+            timeout=240,
+            check=True,
+        )
     else:
         unittest.main()

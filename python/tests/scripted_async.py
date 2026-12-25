@@ -92,22 +92,25 @@ class Async(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(max(int(line.split(":")[-1]) for line in captures()), 100)
 
     async def test_cancel_with_frame_in_flight(self):
-        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "arrival:video"
-        os.environ["GRAFTON_FAKE_CAPTURE_DELAY_MS"] = "100"
+        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "arrival:hold-video"
         async with ndi.AsyncReceiver(runtime=self.runtime) as rx:
             task = asyncio.create_task(rx.capture_any(timeout=30))
-            async with asyncio.timeout(3):
-                while not captures():
-                    await asyncio.sleep(0.001)
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
+            try:
+                await asyncio.to_thread(await_gate, "entered")
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            finally:
+                Path("release").touch()
+            self.assertTrue(task.cancelled())
         # The attempted native capture may still deliver its frame. It must
         # release the guard without retaining the receiver for thirty seconds.
         await observed("receiver-destroy")
         self.assertEqual(log().count("free-video"), 1)
         self.assertEqual(len(captures()), 1)
-        self.assertIn("capture:video:111:", captures()[0])
+        self.assertIn("capture:hold-video:111:", captures()[0])
         self.assertLessEqual(int(captures()[0].split(":")[-1]), 100)
 
     async def test_watch_delivery(self):
@@ -150,9 +153,8 @@ class Async(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(result.result()[1])
             finally:
                 operation.close()
-            del (
-                result
-            )  # Discard the undelivered cursor carried by the completed future.
+            # Discard the undelivered cursor carried by the completed future.
+            del result
             self.assertTrue(await first.wait_for_change(0))
             self.assertTrue(await second.wait_for_change(0))
             self.assertFalse(await second.wait_for_change(0))

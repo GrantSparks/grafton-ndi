@@ -121,7 +121,7 @@ export! {
                 }};
                 NDIlib_frame_type_e_NDIlib_frame_type_audio
             }
-            "video" | "planar" | "alpha" | "bad-video" | "video-invalid-metadata" | "video-unterminated-metadata" if !p_video_data.is_null() => {
+            "video" | "hold-video" | "planar" | "alpha" | "bad-video" | "video-invalid-metadata" | "video-unterminated-metadata" if !p_video_data.is_null() => {
                 let mut pixels = uninitialized::<u8, 64>();
                 let (format, height, stride, planes): (_, _, _, &[(usize, usize, usize, usize)]) = match kind.as_str() {
                     "planar" => (NDIlib_FourCC_video_type_e_NDIlib_FourCC_video_type_I420, 4, 8, &[(0, 8, 4, 4), (32, 4, 2, 2), (40, 4, 2, 2)]),
@@ -146,6 +146,9 @@ export! {
                     __bindgen_anon_1: NDIlib_video_frame_v2_t__bindgen_ty_1 { line_stride_in_bytes: stride },
                     p_metadata: media_metadata(&kind, c"<video/>"), timestamp: 5678,
                 }};
+                if kind == "hold-video" {
+                    wait_at_gate("GRAFTON_FAKE_CAPTURE_GATE");
+                }
                 NDIlib_frame_type_e_NDIlib_frame_type_video
             }
             "audio" | "bad-audio" | "audio-invalid-metadata" | "audio-unterminated-metadata" if !p_audio_data.is_null() => {

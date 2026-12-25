@@ -474,6 +474,7 @@ def obligations(msrv, features, miri_groups):
         r'''
         cargo install cargo-audit --version 0.23.0 --locked
         cargo audit --deny warnings
+        cargo audit --deny warnings --no-fetch --file python/Cargo.lock
         ''',
     )
 
@@ -536,6 +537,12 @@ def obligations(msrv, features, miri_groups):
         condition="runner.os == 'Linux'",
     )
 
+    table['rust.yml', 'test', 'Select Python wheel checks'] = Obligation(
+        'python ci/python_wheel.py select test',
+    )
+    wheel_build = Obligation('python ci/python_wheel.py build', condition="steps.wheel.outputs.mode != ''")
+    table['rust.yml', 'test', 'Check the installed Python wheel'] = wheel_build
+
     # rust.yml, miri
     table['rust.yml', 'miri', 'Pinned Miri toolchain'] = Obligation(
         r'''
@@ -588,12 +595,18 @@ def obligations(msrv, features, miri_groups):
     )
 
     # rust.yml, sdk
+    table['rust.yml', 'sdk', 'Select Python wheel checks'] = Obligation(
+        'python ci/python_wheel.py select sdk', condition="matrix.name == 'linux-x64 standard-6.4'",
+    )
     table['rust.yml', 'sdk', 'Linux prerequisites'] = Obligation(
         r'''
         if [ "$SDK_MATRIX_NAME" = 'linux-x64 standard-6.3.2' ] || [ "$GRAFTON_NDI_RECEIVER_DIAGNOSTICS" = 1 ]; then
           ci/ubuntu-primary-archive.sh
         fi
         packages=(bubblewrap libavahi-client3)
+        if [ -n "$WHEEL_MODE" ]; then
+          packages+=(valgrind)
+        fi
         if [ "$TARGET" = 'i686-unknown-linux-gnu' ]; then
           sudo dpkg --add-architecture i386
           packages+=(gcc-multilib libc6-dev:i386 libavahi-client3:i386)
@@ -663,6 +676,7 @@ def obligations(msrv, features, miri_groups):
         ''',
         condition="contains(matrix.package, 'advanced')",
     )
+    table['rust.yml', 'sdk', 'Check the installed Python wheel'] = wheel_build
     table['rust.yml', 'sdk', 'Provision the SDK'] = Obligation(
         r'''
         python ci/sdk.py install "$PACKAGE" --dest "$RUNNER_TEMP/ndi-sdk" --target "$TARGET" --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
@@ -683,6 +697,19 @@ def obligations(msrv, features, miri_groups):
           Windows) echo 'Windows runs the runtime tests without a loopback-only runner.' ;;
         esac
         ''',
+    )
+    table['rust.yml', 'sdk', 'Python discovery and media on isolated loopback'] = Obligation(
+        r'''
+        root="$PWD"
+        cd "$RUNNER_TEMP/grafton-python"
+        "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py"
+        if [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          "$root/ci/offline/linux.sh" "$PWD/arrays/bin/python" -I -m unittest discover -s "$root/python/tests" -p benchmark.py
+          "$root/ci/offline/linux.sh" "$PWD/base/bin/python" -I "$root/python/tests/loopback.py" --soak
+        fi
+        ''',
+        condition="${{ !cancelled() && steps.isolation.outcome == 'success' && matrix.name == 'linux-x64 standard-6.4' && steps.wheel.outputs.mode != '' }}",
+        runtime='1',
     )
     table['rust.yml', 'sdk', 'Tests against the real runtime, all features'] = Obligation(
         r'''

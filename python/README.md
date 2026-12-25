@@ -10,6 +10,12 @@ The initial targets are Linux x86-64 with glibc, Windows x64 and macOS arm64.
 Check the platform tag on the wheel for its OS or glibc floor. PyPy, free-threaded
 CPython and other architectures are outside this support policy.
 
+Download and unzip the matching `grafton-ndi-python-OS-ARCH-ATTEMPT` artifact
+from a successful [CI run](https://github.com/GrantSparks/grafton-ndi/actions/workflows/rust.yml)
+with optimized wheel checks. Verify the wheel's SHA-256 against the value
+in the installed-wheel step. The current distribution uses CI artifacts,
+with no PyPI upload.
+
 ```sh
 python -m pip install --only-binary=:all: /path/to/grafton_ndi-0.1.0-cp311-abi3-PLATFORM.whl
 ```
