@@ -106,6 +106,12 @@ stride. Use `to_owned()` to retain media after its guard is dropped, or
 transfer; FrameSync guards stay on their capture thread. Exact restrictions are
 part of each frame type's rustdoc.
 
+Use `frame.pixel_format().info()` to distinguish alpha from the unused X in
+BGRX and RGBX. Each plane reports its `packing()`, `sample_bits()` and
+`groups_per_row()`. One UYVY group stores Cb, Y0, Cr and Y1 for two pixels.
+The [packed image example](../examples/packed_image.rs) checks the actual
+plane and borrows its contiguous bytes without any image codec.
+
 ### Receive whichever media arrives next
 
 Use `receiver.capture_any_ref(timeout)` for one mixed-media loop. It returns

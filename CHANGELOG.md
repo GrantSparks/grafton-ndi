@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Entries and examples describe the API of their named release. For the current
 API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/README.md) and the [migration index](https://github.com/GrantSparks/grafton-ndi/blob/main/docs/migration/README.md).
 
+## [3.2.0] - Unreleased
+
+### Added
+
+- Inspect alpha, component precision, plane count and component order with
+  `PixelFormatInfo` in the default build. Each `VideoPlane` reports its
+  `PlanePacking`, sample precision and groups per active row. Existing row
+  access, ownership and guard lifetimes are unchanged. See the
+  [packed image example](https://github.com/GrantSparks/grafton-ndi/blob/main/examples/packed_image.rs)
+  and [#573](https://github.com/GrantSparks/grafton-ndi/issues/573).
+
 ## [3.1.0] - 2026-12-18
 
 Version 3.1 lets applications preserve color on thin lines in JPEG thumbnails

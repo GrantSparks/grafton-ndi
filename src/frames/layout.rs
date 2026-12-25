@@ -304,9 +304,10 @@ impl ValidatedVideoLayout {
         data: *const u8,
         index: usize,
     ) -> Option<VideoPlane<'a>> {
-        let layout = *self.planes().get(index)?;
-        // SAFETY: forwarded to the caller.
-        Some(unsafe { VideoPlane::new(data, layout) })
+        let layout = self.planes().get(index)?;
+        // SAFETY: the index names an active plane of this format, and the
+        // caller guarantees immutable initialized rows for the borrow.
+        Some(unsafe { VideoPlane::new(data, layout, self.pixel_format.info(), index) })
     }
 
     /// Every plane of the frame stored at `data`, in SDK memory order.
@@ -317,7 +318,8 @@ impl ValidatedVideoLayout {
     pub(crate) unsafe fn view_planes<'a>(&'a self, data: *const u8) -> VideoPlanes<'a> {
         VideoPlanes {
             data,
-            layouts: self.planes().iter(),
+            layout: self,
+            indices: 0..self.plane_count(),
         }
     }
 
@@ -332,16 +334,18 @@ impl ValidatedVideoLayout {
         // SAFETY: validation constructs the complete fixed plane table for the
         // category; each constant index below names one of its active planes.
         // The caller retains and initializes its storage for the returned borrow.
-        let plane = |index| unsafe { VideoPlane::new(data, self.plane_layouts[index]) };
+        let plane =
+            |index| unsafe { VideoPlane::new(data, &self.plane_layouts[index], info, index) };
         match self.pixel_format {
-            PixelFormat::Rgba | PixelFormat::Rgbx => PlaneRoles::PackedRgb {
-                pixels: plane(0),
-                order: RgbOrder::Rgb,
-            },
-            PixelFormat::Bgra | PixelFormat::Bgrx => PlaneRoles::PackedRgb {
-                pixels: plane(0),
-                order: RgbOrder::Bgr,
-            },
+            PixelFormat::Rgba | PixelFormat::Rgbx | PixelFormat::Bgra | PixelFormat::Bgrx => {
+                let pixels = plane(0);
+                let order = if matches!(pixels.packing(), PlanePacking::Rgba | PlanePacking::Rgbx) {
+                    RgbOrder::Rgb
+                } else {
+                    RgbOrder::Bgr
+                };
+                PlaneRoles::PackedRgb { pixels, order }
+            }
             PixelFormat::Uyvy => PlaneRoles::Packed422 { pixels: plane(0) },
             PixelFormat::Uyva => PlaneRoles::PackedAlpha {
                 pixels: plane(0),
@@ -352,9 +356,11 @@ impl ValidatedVideoLayout {
                 chroma: plane(1),
             },
             PixelFormat::I420 | PixelFormat::Yv12 => {
-                let (cb, cr) = match info.chroma_order() {
-                    ChromaOrder::CbCr => (plane(1), plane(2)),
-                    ChromaOrder::CrCb => (plane(2), plane(1)),
+                let (first, second) = (plane(1), plane(2));
+                let (cb, cr) = if first.packing() == PlanePacking::Cb {
+                    (first, second)
+                } else {
+                    (second, first)
                 };
                 PlaneRoles::Planar420 {
                     luma: plane(0),
@@ -382,20 +388,12 @@ impl ValidatedVideoLayout {
     /// or `None` when padding separates rows or planes. A single row may
     /// have padding after it, which is not part of the bytes.
     ///
-    /// The bytes are the one row of the span [`VideoPlaneLayout::contiguous`]
-    /// finds, read as [`VideoPlane::data`] reads a plane's, so a frame and
-    /// each of its planes share one contiguity rule and one slice.
-    ///
     /// # Safety
     ///
     /// As for [`Self::view_plane`].
-    pub(super) unsafe fn view_data<'a>(&self, data: *const u8) -> Option<&'a [u8]> {
-        let span = VideoPlaneLayout::contiguous(self.planes())?;
-        // SAFETY: the span is one row of active bytes, from the first plane's
-        // offset to the end of the last plane's last active row, within the
-        // storage this layout describes. The caller keeps every active row
-        // initialized and immutable for `'a`.
-        unsafe { VideoPlane::new(data, span) }.data()
+    pub(super) unsafe fn view_data(&self, data: *const u8) -> Option<&[u8]> {
+        // SAFETY: the caller retains all active bytes through this borrow.
+        unsafe { VideoPlaneLayout::active_data(self.planes(), data) }
     }
 }
 
@@ -498,6 +496,17 @@ impl VideoPlaneLayout {
     #[cfg(test)]
     pub(super) fn row_count(&self) -> usize {
         self.row_count
+    }
+
+    /// # Safety
+    ///
+    /// The active rows of these consecutive planes in the allocation at
+    /// `data` must be initialized and immutable for 'a.
+    unsafe fn active_data<'a>(planes: &[Self], data: *const u8) -> Option<&'a [u8]> {
+        let span = Self::contiguous(planes)?;
+        // SAFETY: the validated span contains adjacent active bytes only.
+        // Its final row excludes trailing padding and any SDK send room.
+        Some(unsafe { slice::from_raw_parts(data.add(span.offset), span.active_row_bytes) })
     }
 
     /// The active rows of `planes`, consecutive planes of one validated
@@ -1104,8 +1113,9 @@ pub(crate) fn checked_audio_extent(
 #[derive(Clone, Copy)]
 pub struct VideoPlane<'a> {
     data: *const u8,
-    layout: VideoPlaneLayout,
-    lifetime: PhantomData<&'a [u8]>,
+    layout: &'a VideoPlaneLayout,
+    packing: PlanePacking,
+    sample_bytes: u8,
 }
 
 // SAFETY: Every private construction site retains one allocation for 'a and
@@ -1137,19 +1147,45 @@ impl fmt::Debug for PlaneExtent<'_> {
 
 impl fmt::Debug for VideoPlane<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        PlaneExtent(&self.layout).fmt(f)
+        PlaneExtent(self.layout).fmt(f)
     }
 }
 
 impl<'a> VideoPlane<'a> {
     /// Caller must retain an allocation covering the validated layout for 'a,
     /// with every active row readable, initialized, and immutable for that lifetime.
-    unsafe fn new(data: *const u8, layout: VideoPlaneLayout) -> Self {
+    unsafe fn new(
+        data: *const u8,
+        layout: &'a VideoPlaneLayout,
+        info: PixelFormatInfo,
+        index: usize,
+    ) -> Self {
         Self {
             data,
             layout,
-            lifetime: PhantomData,
+            packing: info.plane_packings()[index],
+            sample_bytes: info.sample_bytes,
         }
+    }
+
+    /// Role and order of one repeating group in this plane.
+    #[must_use]
+    pub const fn packing(&self) -> PlanePacking {
+        self.packing
+    }
+
+    /// Bits per unsigned component, as in [`PixelFormatInfo::sample_bits`].
+    #[must_use]
+    pub const fn sample_bits(&self) -> u32 {
+        self.sample_bytes as u32 * u8::BITS
+    }
+
+    /// Complete groups in each active row. For example, a UYVY plane
+    /// contains half as many groups per row as there are image pixels.
+    #[must_use]
+    pub fn groups_per_row(&self) -> usize {
+        self.active_row_bytes()
+            / (self.packing.samples_per_group() * usize::from(self.sample_bytes))
     }
 
     /// Distance between row starts in bytes, including padding.
@@ -1195,11 +1231,8 @@ impl<'a> VideoPlane<'a> {
     /// Borrow all active bytes when contiguous, excluding trailing padding.
     /// Returns `None` when padding separates rows.
     pub fn data(&self) -> Option<&'a [u8]> {
-        let span = VideoPlaneLayout::contiguous(slice::from_ref(&self.layout))?;
-        // SAFETY: Construction ties the allocation to 'a. The span is this
-        // plane's rows, adjacent and active, so every byte is initialized and
-        // within its checked storage; the final row's padding is excluded.
-        Some(unsafe { slice::from_raw_parts(self.data.add(span.offset), span.active_row_bytes) })
+        // SAFETY: construction retains the initialized, immutable rows for 'a.
+        unsafe { VideoPlaneLayout::active_data(slice::from_ref(self.layout), self.data) }
     }
 }
 
@@ -1243,7 +1276,8 @@ impl std::iter::FusedIterator for VideoRows<'_> {}
 #[derive(Clone)]
 pub struct VideoPlanes<'a> {
     data: *const u8,
-    layouts: slice::Iter<'a, VideoPlaneLayout>,
+    layout: &'a ValidatedVideoLayout,
+    indices: std::ops::Range<usize>,
 }
 // SAFETY: Private fields restrict construction to the validated layout
 // view constructors for a live frame. The shared layout slice and data borrow last for 'a; each yielded plane
@@ -1257,7 +1291,7 @@ impl fmt::Debug for VideoPlanes<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut summary = f.debug_struct("VideoPlanes");
         summary.field("remaining_planes", &self.len());
-        for layout in self.layouts.as_slice() {
+        for layout in &self.layout.planes()[self.indices.clone()] {
             summary.field("plane", &PlaneExtent(layout));
         }
         summary.finish()
@@ -1267,12 +1301,12 @@ impl fmt::Debug for VideoPlanes<'_> {
 impl<'a> Iterator for VideoPlanes<'a> {
     type Item = VideoPlane<'a>;
     fn next(&mut self) -> Option<Self::Item> {
-        let layout = *self.layouts.next()?;
+        let index = self.indices.next()?;
         // SAFETY: Private iterator fields retain a live frame with validated rows.
-        Some(unsafe { VideoPlane::new(self.data, layout) })
+        unsafe { self.layout.view_plane(self.data, index) }
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.layouts.size_hint()
+        self.indices.size_hint()
     }
 }
 impl ExactSizeIterator for VideoPlanes<'_> {}

@@ -151,8 +151,9 @@ pub use {
         AudioChannels, AudioFormat, AudioFrame, AudioFrameBuilder, AudioFrameRef, AudioSource,
         BorrowedAudioFrame, BorrowedAudioFrameBuilder, BorrowedVideoFrame,
         BorrowedVideoFrameBuilder, FormatCategory, FrameMetadataStatus, MetadataFrame,
-        MetadataFrameRef, MetadataSource, PixelFormat, PixelFormatInfo, ScanType, VideoFrame,
-        VideoFrameBuilder, VideoFrameRef, VideoPlane, VideoPlanes, VideoRows, VideoSource,
+        MetadataFrameRef, MetadataSource, PixelFormat, PixelFormatInfo, PlanePacking, ScanType,
+        VideoFrame, VideoFrameBuilder, VideoFrameRef, VideoPlane, VideoPlanes, VideoRows,
+        VideoSource,
     },
     framesync::{
         AudioInputFormat, FrameSync, FrameSyncAudioRef, FrameSyncAudioRequest, FrameSyncVideoRef,

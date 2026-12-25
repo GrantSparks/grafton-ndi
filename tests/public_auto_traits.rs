@@ -113,6 +113,7 @@ fn crate_root_types_keep_their_auto_traits() {
         PictureAspectRatio: Send, Sync, UnwindSafe, RefUnwindSafe;
         PixelFormat: Send, Sync, UnwindSafe, RefUnwindSafe;
         PixelFormatInfo: Send, Sync, UnwindSafe, RefUnwindSafe;
+        PlanePacking: Send, Sync, UnwindSafe, RefUnwindSafe;
         ProcessLifetimeRuntime: Send, Sync, UnwindSafe, RefUnwindSafe;
         Ptz<'static>: Send, Sync, UnwindSafe, RefUnwindSafe;
         ResourceKind: Send, Sync, UnwindSafe, RefUnwindSafe;

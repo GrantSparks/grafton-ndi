@@ -127,27 +127,48 @@ pub enum FormatCategory {
     Planar444Alpha,
 }
 
-/// Width of one component sample, independent of packed bytes per pixel.
+/// Components in one repeating group of a video plane, in memory order.
+///
+/// Each slot occupies one sample of [the format's precision](PixelFormatInfo::sample_bits).
+/// For example, a UYVY group describes two pixels, while a BGRA group describes
+/// one. Chroma planes may have fewer groups or rows than the luma plane.
+/// Use [the validated plane](VideoPlane) for the actual dimensions and strides.
+/// Packing describes storage only. It implies no color matrix or transfer function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum PixelSampleWidth {
-    Eight,
-    Sixteen,
-}
-impl PixelSampleWidth {
-    #[cfg(feature = "image-encoding")]
-    pub(crate) const fn bits(self) -> u32 {
-        match self {
-            Self::Eight => 8,
-            Self::Sixteen => 16,
-        }
-    }
+#[non_exhaustive]
+pub enum PlanePacking {
+    /// Blue, green, red, alpha.
+    Bgra,
+    /// Blue, green, red, unused padding.
+    Bgrx,
+    /// Red, green, blue, alpha.
+    Rgba,
+    /// Red, green, blue, unused padding.
+    Rgbx,
+    /// Cb, Y0, Cr, Y1. Two adjacent pixels share both chroma samples.
+    Uyvy,
+    /// One luma sample.
+    Luma,
+    /// One blue-difference chroma sample (U).
+    Cb,
+    /// One red-difference chroma sample (V).
+    Cr,
+    /// Interleaved blue- and red-difference chroma (U, V).
+    CbCr,
+    /// One alpha sample.
+    Alpha,
 }
 
-/// Memory order of the two separate chroma planes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ChromaOrder {
-    CbCr,
-    CrCb,
+impl PlanePacking {
+    /// Stored sample slots per group, including the unused X in BGRX and RGBX.
+    #[must_use]
+    pub const fn samples_per_group(self) -> usize {
+        match self {
+            Self::Bgra | Self::Bgrx | Self::Rgba | Self::Rgbx | Self::Uyvy => 4,
+            Self::CbCr => 2,
+            Self::Luma | Self::Cb | Self::Cr | Self::Alpha => 1,
+        }
+    }
 }
 
 /// Compile-time pixel format properties.
@@ -171,23 +192,23 @@ enum ChromaOrder {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PixelFormatInfo {
-    /// Bytes per pixel for packed formats, or first-plane bytes per pixel for
-    /// planar and semi-planar formats.
-    bytes_per_pixel: u8,
-    /// Plane structure for buffer sizing and plane views.
     category: FormatCategory,
-    has_alpha: bool,
-    sample_width: PixelSampleWidth,
-    chroma_order: ChromaOrder,
+    sample_bytes: u8,
+    packings: &'static [PlanePacking],
 }
 
 impl PixelFormatInfo {
-    /// Get bytes per pixel for packed formats, or first-plane bytes per pixel
-    /// for planar and semi-planar formats (the Y plane, or the UYVY plane of
-    /// UYVA).
+    /// Bytes per pixel for the first plane, averaged over a complete group.
+    /// For example, four UYVY bytes describe two pixels.
     #[must_use]
     pub const fn bytes_per_pixel(&self) -> u8 {
-        self.bytes_per_pixel
+        let first = self.packings[0];
+        let pixels = if matches!(first, PlanePacking::Uyvy) {
+            2
+        } else {
+            1
+        };
+        self.sample_bytes * first.samples_per_group() as u8 / pixels
     }
 
     /// Get the format category.
@@ -196,34 +217,41 @@ impl PixelFormatInfo {
         self.category
     }
 
-    /// Whether this format defines an alpha channel rather than padding.
-    #[cfg(feature = "image-encoding")]
-    pub(crate) const fn has_alpha(self) -> bool {
-        self.has_alpha
+    /// Whether the format defines alpha. The X in BGRX and RGBX is padding.
+    #[must_use]
+    pub const fn has_alpha(self) -> bool {
+        matches!(
+            self.packings,
+            [
+                ..,
+                PlanePacking::Bgra | PlanePacking::Rgba | PlanePacking::Alpha
+            ]
+        )
     }
 
-    /// Precision of one component, independent of packed pixel width.
-    #[cfg(feature = "image-encoding")]
-    pub(crate) const fn sample_width(self) -> PixelSampleWidth {
-        self.sample_width
+    /// Precision of one unsigned component in bits, independent of pixel size.
+    /// Sixteen-bit samples use native byte order and need not be aligned.
+    #[must_use]
+    pub const fn sample_bits(self) -> u32 {
+        self.sample_bytes as u32 * u8::BITS
     }
 
-    #[cfg(feature = "image-encoding")]
-    const fn chroma_order(self) -> ChromaOrder {
-        self.chroma_order
+    /// Number of planes in a frame of this format.
+    #[must_use]
+    pub const fn plane_count(self) -> usize {
+        self.packings.len()
     }
 
-    pub(crate) const fn plane_count(self) -> usize {
-        match self.category {
-            FormatCategory::Packed => 1,
-            FormatCategory::PackedAlpha
-            | FormatCategory::SemiPlanar420
-            | FormatCategory::SemiPlanar422 => 2,
-            FormatCategory::Planar420
-            | FormatCategory::SemiPlanar422Alpha
-            | FormatCategory::Planar444 => 3,
-            FormatCategory::Planar444Alpha => 4,
-        }
+    /// Plane roles and component order in SDK memory order.
+    ///
+    /// ```
+    /// use grafton_ndi::{PixelFormat, PlanePacking};
+    /// assert_eq!(PixelFormat::Yv12.info().plane_packings(),
+    ///            &[PlanePacking::Luma, PlanePacking::Cr, PlanePacking::Cb]);
+    /// ```
+    #[must_use]
+    pub const fn plane_packings(self) -> &'static [PlanePacking] {
+        self.packings
     }
 
     /// Returns true if this is a planar 4:2:0 format (YV12, I420, or NV12).
@@ -310,98 +338,30 @@ impl PixelFormat {
     /// ```
     #[must_use]
     pub const fn info(self) -> PixelFormatInfo {
-        match self {
-            Self::Bgra | Self::Rgba => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: true,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 4,
-                category: FormatCategory::Packed,
-            },
-            Self::Bgrx | Self::Rgbx => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 4,
-                category: FormatCategory::Packed,
-            },
-            Self::Uyvy => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 2,
-                category: FormatCategory::Packed,
-            },
-            Self::Uyva => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: true,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 2,
-                category: FormatCategory::PackedAlpha,
-            },
-            Self::P216 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Sixteen,
-                bytes_per_pixel: 2,
-                category: FormatCategory::SemiPlanar422,
-            },
-            Self::Pa16 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: true,
-                sample_width: PixelSampleWidth::Sixteen,
-                bytes_per_pixel: 2,
-                category: FormatCategory::SemiPlanar422Alpha,
-            },
-            Self::Yv12 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CrCb,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 1,
-                category: FormatCategory::Planar420,
-            },
-            Self::I420 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 1,
-                category: FormatCategory::Planar420,
-            },
-            Self::Nv12 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 1,
-                category: FormatCategory::SemiPlanar420,
-            },
-            Self::Na48 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 1,
-                category: FormatCategory::Planar444,
-            },
-            Self::Nb48 => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: true,
-                sample_width: PixelSampleWidth::Eight,
-                bytes_per_pixel: 1,
-                category: FormatCategory::Planar444Alpha,
-            },
-            Self::Na4g => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: false,
-                sample_width: PixelSampleWidth::Sixteen,
-                bytes_per_pixel: 2,
-                category: FormatCategory::Planar444,
-            },
-            Self::Nb4g => PixelFormatInfo {
-                chroma_order: ChromaOrder::CbCr,
-                has_alpha: true,
-                sample_width: PixelSampleWidth::Sixteen,
-                bytes_per_pixel: 2,
-                category: FormatCategory::Planar444Alpha,
-            },
+        use FormatCategory as C;
+        use PlanePacking as P;
+
+        let (category, sample_bytes, packings): (_, _, &'static [PlanePacking]) = match self {
+            Self::Bgra => (C::Packed, 1, &[P::Bgra]),
+            Self::Bgrx => (C::Packed, 1, &[P::Bgrx]),
+            Self::Rgba => (C::Packed, 1, &[P::Rgba]),
+            Self::Rgbx => (C::Packed, 1, &[P::Rgbx]),
+            Self::Uyvy => (C::Packed, 1, &[P::Uyvy]),
+            Self::Uyva => (C::PackedAlpha, 1, &[P::Uyvy, P::Alpha]),
+            Self::P216 => (C::SemiPlanar422, 2, &[P::Luma, P::CbCr]),
+            Self::Pa16 => (C::SemiPlanar422Alpha, 2, &[P::Luma, P::CbCr, P::Alpha]),
+            Self::Yv12 => (C::Planar420, 1, &[P::Luma, P::Cr, P::Cb]),
+            Self::I420 => (C::Planar420, 1, &[P::Luma, P::Cb, P::Cr]),
+            Self::Nv12 => (C::SemiPlanar420, 1, &[P::Luma, P::CbCr]),
+            Self::Na48 => (C::Planar444, 1, &[P::Luma, P::Cb, P::Cr]),
+            Self::Nb48 => (C::Planar444Alpha, 1, &[P::Luma, P::Cb, P::Cr, P::Alpha]),
+            Self::Na4g => (C::Planar444, 2, &[P::Luma, P::Cb, P::Cr]),
+            Self::Nb4g => (C::Planar444Alpha, 2, &[P::Luma, P::Cb, P::Cr, P::Alpha]),
+        };
+        PixelFormatInfo {
+            category,
+            sample_bytes,
+            packings,
         }
     }
 

@@ -3907,7 +3907,7 @@ fn reader_format_facts_match_the_frame_layout_for_every_format() {
             let sampling = sampling(format);
             (sampling.bits, sampling.alpha)
         };
-        assert_eq!(info.sample_width().bits(), expected_bits, "{format:?}");
+        assert_eq!(info.sample_bits(), expected_bits, "{format:?}");
         assert_eq!(info.has_alpha(), expected_alpha, "{format:?}");
         for alpha in [AlphaMode::Keep, AlphaMode::Discard] {
             let source = Source::new(&frame);

@@ -135,7 +135,7 @@ impl<'a, P: Sample> Reader<'a, P> {
         alpha: bool,
     ) -> Self {
         let info = source.format.info();
-        let kernel = || Kernel::new(matrix, range, info.sample_width().bits());
+        let kernel = || Kernel::new(matrix, range, info.sample_bits());
         let layout = match source.planes {
             PlaneRoles::PackedRgb { pixels, order } => Layout::Rgb {
                 plane: pixels,
@@ -185,7 +185,7 @@ impl<'a, P: Sample> Reader<'a, P> {
                 cb,
                 cr,
                 alpha: plane.filter(|_| alpha),
-                wide: info.sample_width() == crate::frames::PixelSampleWidth::Sixteen,
+                wide: info.sample_bits() == 16,
                 kernel: kernel(),
             },
         };

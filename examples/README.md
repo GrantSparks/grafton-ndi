@@ -43,6 +43,7 @@ demonstrations. Use the output device's clock for playback. See the
 
 | Example | Command | What it shows |
 | --- | --- | --- |
+| [`packed_image.rs`](packed_image.rs) | `cargo run --example packed_image` | Describe a contiguous BGRA or BGRX image, detect padding and reject other layouts offline. |
 | [`receive_audio.rs`](receive_audio.rs) | `cargo run --example receive_audio` | Receive and inspect audio. |
 | [`receive_audio_i16.rs`](receive_audio_i16.rs) | `cargo run --example receive_audio_i16` | Convert received audio with the native v3 API and explicit headroom. |
 | [`framesync_audio_playback.rs`](framesync_audio_playback.rs) | `cargo run --example framesync_audio_playback -- 'HOST (Audio)' > output.f32` | Convert borrowed FrameSync audio directly into reusable interleaved f32 PCM output. |
