@@ -13,6 +13,8 @@ let main-thread signal handlers run between bounded attempts.
 Use `None` for synthesized timecodes and replace any flags in numeric
 arguments with actual counts, rates, ticks or seconds. Out-of-range waits
 consistently raise `InvalidTimeoutError`, including extremely large integers.
+`Source` and media option constants now support copying and trusted pickle
+round trips. Option constants expose their stable symbolic `name`.
 
 ## Install
 
@@ -88,6 +90,29 @@ opaque address after close. Identical names with different addresses are
 distinct. Omit `groups` and `extra_ips` to inherit the runtime configuration.
 An explicit list replaces that setting and must have at least one nonempty
 element without commas or NULs.
+
+### Pass configuration to workers
+
+You can put a `Source` and option constants in a dataclass or send them
+through a trusted local multiprocessing queue. Each worker opens and closes
+its own handles. For example, pass a discovered source and
+`ndi.ColorFormat.BEST` to this top-level function in a spawned worker.
+
+```python
+def read_width(source: ndi.Source, color: ndi.ColorFormat) -> int | None:
+    with ndi.Receiver(source, color_format=color) as receiver:
+        frame = receiver.capture_video(1)
+        return None if frame is None else frame.width
+```
+
+Source reconstruction uses the exact name and optional address, preserving
+the difference between `None` and `""`. Retrieve a constant by its public
+name with `getattr(ndi.ColorFormat, color.name)`. This also works for
+`Bandwidth`, `PixelFormat`, `PlanePacking`, `ScanType` and `MetadataStatus`.
+Never unpickle untrusted data. Runtime handles, async objects, video and
+audio frames and buffer views stay local to their owning process.
+
+### Waits and handle lifetime
 
 Waits take finite seconds from 0 through 4,294,967.294. Negative, nonfinite or
 overflowing durations raise `InvalidTimeoutError`. A boolean raises `TypeError`.

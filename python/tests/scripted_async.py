@@ -4,6 +4,7 @@ import asyncio
 import ctypes
 import gc
 import os
+import pickle
 import unittest
 import weakref
 from pathlib import Path
@@ -31,6 +32,16 @@ def captures():
 class Async(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.runtime = self.enterContext(runtime())
+
+    async def test_live_owners_are_process_local(self):
+        async with (
+            ndi.AsyncFinder(runtime=self.runtime) as finder,
+            finder.watch() as watch,
+            ndi.AsyncReceiver(runtime=self.runtime) as rx,
+        ):
+            for owner in (finder, watch, rx):
+                with self.assertRaises(TypeError):
+                    pickle.dumps(owner)
 
     async def test_invalid_waits_before_submission(self):
         async with (

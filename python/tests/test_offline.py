@@ -1,24 +1,98 @@
 """Run against the installed wheel without NumPy or NDI."""
 
 import asyncio
+import pickle
 import sys
 import unittest
+from array import array
+from copy import copy, deepcopy
+from dataclasses import asdict, dataclass
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 
 import grafton_ndi as ndi
 
+OPTION_TYPES = (
+    ndi.PixelFormat,
+    ndi.PlanePacking,
+    ndi.ScanType,
+    ndi.ColorFormat,
+    ndi.Bandwidth,
+    ndi.MetadataStatus,
+)
+
+
+def round_trips(value):
+    yield copy(value)
+    yield deepcopy(value)
+    for protocol in range(2, pickle.HIGHEST_PROTOCOL + 1):
+        yield pickle.loads(pickle.dumps(value, protocol=protocol))
+
 
 class Offline(unittest.TestCase):
+    def test_source_round_trips(self):
+        for source in (
+            ndi.Source("Studio (Übertragung)", "ndi://example.test:5912/x"),
+            ndi.Source("Camera"),
+            ndi.Source("Camera", ""),
+            ndi.Source("", "opaque://例.test/path"),
+            ndi.Source("", ""),
+        ):
+            with self.subTest(source=source):
+                for restored in round_trips(source):
+                    self.assertEqual(restored, source)
+                    self.assertEqual(restored.name, source.name)
+                    self.assertEqual(restored.address, source.address)
+                    self.assertEqual(restored.port, source.port)
+                    self.assertEqual(hash(restored), hash(source))
+
+        @dataclass(frozen=True)
+        class Plan:
+            source: ndi.Source
+            color: ndi.ColorFormat
+
+        plan = Plan(ndi.Source("Studio"), ndi.ColorFormat.BEST)
+        self.assertEqual(asdict(plan), {"source": plan.source, "color": plan.color})
+        self.assertEqual(deepcopy(plan), plan)
+
+    def test_symbolic_option_round_trips(self):
+        for cls in OPTION_TYPES:
+            members = {
+                name: member
+                for name, member in vars(cls).items()
+                if isinstance(member, cls)
+            }
+            self.assertTrue(members)
+            for name, member in members.items():
+                with self.subTest(cls=cls, name=name):
+                    self.assertEqual(member.name, name)
+                    for restored in round_trips(member):
+                        self.assertIs(restored, member)
+                        self.assertEqual(hash(restored), hash(member))
+
+    def test_process_local_values(self):
+        video = ndi.VideoFrame.from_buffer(
+            bytes(32), width=4, height=2, pixel_format=ndi.PixelFormat.BGRA
+        )
+        audio = ndi.AudioFrame.from_buffer(
+            array("f", range(4)), sample_rate=48_000, channels=2, samples_per_channel=2
+        )
+        for value in (
+            video,
+            video.planes[0],
+            memoryview(video),
+            audio,
+            audio.channel(0),
+            ndi.AsyncReceiver(),
+            ndi.AsyncFinder(),
+        ):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                pickle.dumps(value)
+
     def test_output_only_types(self):
         for cls in (
-            ndi.PixelFormat,
-            ndi.PlanePacking,
-            ndi.ScanType,
-            ndi.ColorFormat,
-            ndi.Bandwidth,
-            ndi.MetadataStatus,
+            *OPTION_TYPES,
             ndi.ConnectionStats,
             ndi.StatusChanged,
             ndi.SourceChanged,

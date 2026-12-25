@@ -105,8 +105,12 @@ class UnsupportedLayoutError(BufferError): ...
 class _Output:
     def __new__(cls, _token: Never, /) -> Self: ...
 
+class _Member(_Output):
+    @property
+    def name(self) -> str: ...
+
 @final
-class PixelFormat(_Output):
+class PixelFormat(_Member):
     BGRA: ClassVar[PixelFormat]
     BGRX: ClassVar[PixelFormat]
     I420: ClassVar[PixelFormat]
@@ -130,7 +134,7 @@ class PixelFormat(_Output):
     def plane_count(self) -> int: ...
 
 @final
-class PlanePacking(_Output):
+class PlanePacking(_Member):
     ALPHA: ClassVar[PlanePacking]
     BGRA: ClassVar[PlanePacking]
     BGRX: ClassVar[PlanePacking]
@@ -143,14 +147,14 @@ class PlanePacking(_Output):
     UYVY: ClassVar[PlanePacking]
 
 @final
-class ScanType(_Output):
+class ScanType(_Member):
     FIELD0: ClassVar[ScanType]
     FIELD1: ClassVar[ScanType]
     INTERLACED: ClassVar[ScanType]
     PROGRESSIVE: ClassVar[ScanType]
 
 @final
-class ColorFormat(_Output):
+class ColorFormat(_Member):
     BEST: ClassVar[ColorFormat]
     BEST444: ClassVar[ColorFormat]
     BGRX_BGRA: ClassVar[ColorFormat]
@@ -160,7 +164,7 @@ class ColorFormat(_Output):
     UYVY_RGBA: ClassVar[ColorFormat]
 
 @final
-class Bandwidth(_Output):
+class Bandwidth(_Member):
     AUDIO_ONLY: ClassVar[Bandwidth]
     HIGHEST: ClassVar[Bandwidth]
     LOWEST: ClassVar[Bandwidth]
@@ -169,7 +173,7 @@ class Bandwidth(_Output):
     VIDEO_ONLY_LOWEST: ClassVar[Bandwidth]
 
 @final
-class MetadataStatus(_Output):
+class MetadataStatus(_Member):
     ABSENT: ClassVar[MetadataStatus]
     NOT_UTF8: ClassVar[MetadataStatus]
     TEXT: ClassVar[MetadataStatus]

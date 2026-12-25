@@ -12,6 +12,7 @@ def use_values(event: ndi.ReceiverEvent) -> None:
     assert_type(source.port, int | None)
     assert_type(ndi.MetadataFrame("<m/>").text, str)
     assert_type(ndi.ColorFormat.BEST, ndi.ColorFormat)
+    assert_type(ndi.ColorFormat.BEST.name, str)
     video = ndi.VideoFrame.from_buffer(
         bytes(32),
         width=4,

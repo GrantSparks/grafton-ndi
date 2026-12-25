@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from functools import partial
 from threading import Lock
 from types import TracebackType
-from typing import Any, Generic, Protocol, Self, TypeVar, final
+from typing import Any, Generic, Never, Protocol, Self, TypeVar, final
 
 from ._native import (
     AudioFrame,
@@ -47,6 +47,11 @@ class _Owner(Generic[_T]):
         self._lifecycle = Lock()
         self._loop = asyncio.get_running_loop() if handle is not None else None
         self._pending: set[asyncio.Future[Any]] = set()
+
+    def __reduce__(self) -> Never:
+        raise TypeError(
+            "async handles are process-local. Pass a Source and options instead"
+        )
 
     @property
     def closed(self) -> bool:

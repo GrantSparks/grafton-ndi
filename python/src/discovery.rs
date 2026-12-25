@@ -5,7 +5,7 @@ use crate::{
     runtime::{with_runtime, Runtime},
 };
 use grafton_ndi as ndi;
-use pyo3::prelude::*;
+use pyo3::{prelude::*, types::PyType};
 
 /// An immutable NDI descriptor. Both the name and the opaque address
 /// participate in equality and hashing, even after the finder has closed.
@@ -41,6 +41,10 @@ impl Source {
     #[getter]
     fn port(&self) -> Option<u16> {
         self.0.address().and_then(ndi::SourceAddress::port)
+    }
+
+    fn __reduce__<'py>(&self, py: Python<'py>) -> (Bound<'py, PyType>, (&str, Option<&str>)) {
+        (py.get_type::<Self>(), (self.name(), self.address()))
     }
 
     fn __str__(&self) -> String {

@@ -2,12 +2,14 @@
 
 import asyncio
 import gc
+import multiprocessing
 import os
+import pickle
 import runpy
 import signal
 import threading
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
@@ -35,6 +37,32 @@ def interrupt_at_gate(call, entered="entered", release="release"):
 
 
 class Discovery(unittest.TestCase):
+    def test_spawn_with_discovered_source(self):
+        with (
+            runtime() as rt,
+            ndi.Finder(runtime=rt) as finder,
+            ndi.Receiver(runtime=rt) as rx,
+            ndi.Sender("local", runtime=rt) as tx,
+        ):
+            (source,) = finder.current_sources()
+            for handle in (rt, finder, rx, tx):
+                with self.assertRaises(TypeError):
+                    pickle.dumps(handle)
+        before = log()
+        # The worker needs just the public installed module. A tuple also
+        # forces the return path through the worker's own pickler.
+        with ProcessPoolExecutor(
+            1, mp_context=multiprocessing.get_context("spawn")
+        ) as pool:
+            restored, color = pool.submit(tuple, (source, ndi.ColorFormat.BEST)).result(
+                10
+            )
+        self.assertEqual(restored, source)
+        self.assertEqual(hash(restored), hash(source))
+        self.assertEqual(restored.port, 5962)
+        self.assertIs(color, ndi.ColorFormat.BEST)
+        self.assertEqual(log(), before)
+
     def test_interrupt_after_snapshot_releases_the_lock(self):
         error = LookupError("stop discovery")
         with runtime() as rt, ndi.Finder(runtime=rt) as finder:
