@@ -33,7 +33,13 @@
 //! for a runnable connection monitor.
 
 #[cfg(test)]
-use crate::RuntimeFeature;
+use crate::{
+    timeout::{
+        wait_within_clock, wait_within_clock_with_stop, EARLY_RETURN_PAUSE,
+        IMMEDIATE_NOTIFICATION_RETRIES, POLL_INTERVAL,
+    },
+    RuntimeFeature,
+};
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 
@@ -43,6 +49,7 @@ use crate::advanced::{AvSyncAttached, PacketAttached};
 use std::{
     ffi::{CStr, CString},
     marker::PhantomData,
+    ops::ControlFlow,
     os::raw::c_char,
     ptr,
     sync::{
@@ -64,9 +71,9 @@ use crate::{
     frames::MetadataPartsExt,
     source_retention::RetainedSource,
     sys::{self, bindings::*},
-    timeout::{self, Deadline, NeverStop, Stop, POLL_INTERVAL},
-    AudioFrame, AudioFrameRef, Error, MetadataFrame, MetadataFrameRef, MetadataSource, Ndi, Result,
-    VideoFrame, VideoFrameRef,
+    timeout::{self, wait_within, Attempt, Deadline, NeverStop, Retry, Stop},
+    AudioFrame, AudioFrameRef, Error, Interruptible, MetadataFrame, MetadataFrameRef,
+    MetadataSource, Ndi, Result, VideoFrame, VideoFrameRef,
 };
 
 pub(crate) mod attached;
@@ -416,114 +423,6 @@ impl PendingStatus {
             .map(|_| status))
     }
 }
-
-/// The pause after an attempt that returned before its own end without a
-/// value: the SDK's early return, which would otherwise busy-wait.
-const EARLY_RETURN_PAUSE: Duration = Duration::from_millis(10);
-
-/// Maximum consecutive notifications retried without yielding. An idle
-/// response always backs off; an endless notification stream must do so too.
-const IMMEDIATE_NOTIFICATION_RETRIES: usize = 8;
-
-enum Retry<T> {
-    Item(T),
-    Progress,
-    Idle,
-}
-
-impl<T> From<Option<T>> for Retry<T> {
-    fn from(value: Option<T>) -> Self {
-        value.map_or(Self::Idle, Self::Item)
-    }
-}
-
-/// Run `attempt` until it returns a value or `deadline` is spent: the one
-/// capture loop behind every receiver capture, for all frame kinds, for both
-/// typed capture methods and the async ones, and behind [`Receiver::next_event`]
-/// and the Advanced packet receivers' capture.
-///
-/// The SDK returns from a capture early, without a frame, while a new
-/// connection synchronizes and whenever it reports a status or source change,
-/// so one SDK call does not wait out the caller's timeout. Each attempt is
-/// handed what is left of `deadline`, which may have started before this
-/// call, narrowed to [`POLL_INTERVAL`].
-///
-/// Returns `Ok(None)` once the budget is spent without a value. An error from
-/// an attempt ends the loop.
-fn capture_within<T, R: Into<Retry<T>>>(
-    deadline: Deadline,
-    stop: impl Stop,
-    attempt: impl FnMut(Attempt) -> Result<R>,
-) -> Result<Option<T>> {
-    capture_within_clock_with_stop(deadline, stop, attempt, Instant::now, std::thread::sleep)
-}
-
-/// [`capture_within`] with `now` reading the clock and `sleep` pausing, so
-/// that a test can drive the loop with a clock of its own.
-///
-/// The first attempt is made even when nothing is left of `deadline`, so a
-/// spent or zero budget makes exactly one attempt, with a zero timeout.
-///
-/// Idle early returns and exhausted notification bursts are followed by
-/// [`EARLY_RETURN_PAUSE`], never past the end of `deadline`. Notifications
-/// otherwise retry immediately. An attempt that waited
-/// until its end is followed at once by the next, so that a frame arriving in
-/// between is not delayed by a pause.
-#[cfg(test)]
-fn capture_within_clock<T, R: Into<Retry<T>>>(
-    deadline: Deadline,
-    attempt: impl FnMut(Attempt) -> Result<R>,
-    now: impl FnMut() -> Instant,
-    sleep: impl FnMut(Duration),
-) -> Result<Option<T>> {
-    capture_within_clock_with_stop(deadline, NeverStop, attempt, now, sleep)
-}
-
-fn capture_within_clock_with_stop<T, R: Into<Retry<T>>>(
-    deadline: Deadline,
-    stop: impl Stop,
-    mut attempt: impl FnMut(Attempt) -> Result<R>,
-    mut now: impl FnMut() -> Instant,
-    mut sleep: impl FnMut(Duration),
-) -> Result<Option<T>> {
-    let mut notifications = 0;
-    loop {
-        let this = Attempt(deadline.within_at(now(), POLL_INTERVAL));
-        let progress = match attempt(this)?.into() {
-            Retry::Item(value) => return Ok(Some(value)),
-            Retry::Progress => true,
-            Retry::Idle => false,
-        };
-        let mut returned = now();
-        if deadline.remaining_at(returned).is_zero() {
-            return Ok(None);
-        }
-        if returned < this.0.end() && (!progress || notifications >= IMMEDIATE_NOTIFICATION_RETRIES)
-        {
-            // Before the attempt's end, and so before the deadline's.
-            sleep(EARLY_RETURN_PAUSE.min(deadline.remaining_at(returned).duration()));
-            returned = now();
-            notifications = 0;
-        } else if progress && returned < this.0.end() {
-            notifications += 1;
-        } else {
-            notifications = 0;
-        }
-        if deadline.remaining_at(returned).is_zero() || stop.is_stopped() {
-            return Ok(None);
-        }
-    }
-}
-
-/// One attempt of [`capture_within`]: the caller's deadline, narrowed to
-/// [`POLL_INTERVAL`] from when the attempt began.
-///
-/// Only [`capture_within`] makes one. [`ReceiverCore::capture_lock`] fixes the
-/// instance and runtime for its native capture, which waits only for what is
-/// left of the attempt. Cancellation and pending notifications are checked
-/// again between attempts, whatever the caller's timeout.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Attempt(Deadline);
 
 fn validate_ptz_value(name: &'static str, value: f32, min: f32, max: f32) -> Result<()> {
     if value.is_finite() && (min..=max).contains(&value) {
@@ -1609,7 +1508,7 @@ impl Receiver {
     /// The errors of [`Self::capture_any_ref`].
     #[doc(alias = "NDIlib_recv_capture_v3")]
     pub fn capture_any(&self, timeout: Duration) -> Result<Option<ReceiverItem>> {
-        self.capture_any_until(Deadline::after(timeout)?)
+        self.capture_any_until(Deadline::after(timeout)?, NeverStop)
     }
 
     /// Create a receiver, requesting the configured source if one is set.
@@ -1708,6 +1607,20 @@ macro_rules! receiver_capture_methods {
     ($(($mode:ident, $kind:ident, $owned:ident, $borrowed:ident,
         $capture:ident, $capture_ref:ident, $capture_with:ident, $label:literal)),* $(,)?) => {
         $(
+            impl<M: $mode, B> Interruptible<'_, Receiver<M>, B> {
+                #[doc = concat!("Capture owned ", $label, " with a checkpoint before each retry.")]
+                ///
+                /// # Errors
+                ///
+                #[doc = concat!("The errors of [`Receiver::", stringify!($capture), "`].")]
+                #[doc(alias = "NDIlib_recv_capture_v3")]
+                pub fn $capture(&self, timeout: Duration) -> Result<ControlFlow<B, Option<$owned>>> {
+                    self.wait(timeout, |rx, deadline, stop| {
+                        Ok(rx.core.capture_ref_until::<$kind>(deadline, stop)?.as_ref().map($borrowed::to_owned))
+                    })
+                }
+            }
+
             impl<M: $mode> Receiver<M> {
                 #[doc = concat!("Wait up to `timeout` for ", $label, " and copy it into an owned frame.")]
                 ///
@@ -1747,6 +1660,51 @@ macro_rules! receiver_capture_methods {
     };
 }
 crate::capture::capture_method_kinds!(receiver_capture_methods);
+
+impl<B> Interruptible<'_, Receiver, B> {
+    /// Receive owned media or a pending event, checking before each retry.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Receiver::capture_any`].
+    #[doc(alias = "NDIlib_recv_capture_v3")]
+    pub fn capture_any(&self, timeout: Duration) -> Result<ControlFlow<B, Option<ReceiverItem>>> {
+        self.wait(timeout, |rx, deadline, stop| {
+            rx.capture_any_until(deadline, stop)
+        })
+    }
+}
+
+impl<M: EventMode, B> Interruptible<'_, Receiver<M>, B> {
+    /// Receive a coalesced notification, checking before each retry.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Receiver::next_event`].
+    #[doc(alias = "NDIlib_recv_capture_v3")]
+    pub fn next_event(&self, timeout: Duration) -> Result<ControlFlow<B, Option<ReceiverEvent>>> {
+        self.wait(timeout, |rx, deadline, stop| {
+            rx.next_event_until(deadline, stop)
+        })
+    }
+}
+
+impl<M: ReceiverMode, B> Interruptible<'_, Receiver<M>, B> {
+    /// Check between queries, after releasing the source-name permit.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Receiver::wait_for_source_name_change`].
+    #[doc(alias = "NDIlib_recv_get_source_name")]
+    pub fn wait_for_source_name_change(
+        &self,
+        timeout: Duration,
+    ) -> Result<ControlFlow<B, Option<SourceNameChange>>> {
+        self.wait(timeout, |rx, deadline, stop| {
+            rx.core.wait_for_source_name_change_until(deadline, stop)
+        })
+    }
+}
 
 impl<M: ReceiverMode> Receiver<M> {
     /// Typed capture for an adapter whose receiver mode permits this kind.
@@ -1812,12 +1770,12 @@ impl<M: ReceiverMode> Receiver<M> {
         )
     }
 
-    fn capture_any_until(&self, deadline: Deadline) -> Result<Option<ReceiverItem>>
+    fn capture_any_until(&self, deadline: Deadline, stop: impl Stop) -> Result<Option<ReceiverItem>>
     where
         M: Permits<AllSlots>,
     {
         Ok(self
-            .capture_any_ref_until(deadline, NeverStop)?
+            .capture_any_ref_until(deadline, stop)?
             .as_ref()
             .map(ReceiverItemRef::to_owned))
     }
@@ -2353,14 +2311,14 @@ impl ReceiverCore {
     }
 
     /// The one capture loop, behind every borrowed and owned
-    /// capture: SDK captures in [`capture_within`]'s attempts until one
+    /// capture: SDK captures in [`wait_within`]'s attempts until one
     /// delivers a frame of kind `K` or `deadline` is spent.
     fn capture_ref_until<K: CaptureKind>(
         &self,
         deadline: Deadline,
         stop: impl Stop,
     ) -> Result<Option<K::Ref<'_>>> {
-        capture_within(deadline, stop, |attempt| self.poll_ref_until::<K>(attempt))
+        wait_within(deadline, stop, |attempt| self.poll_ref_until::<K>(attempt))
     }
 
     /// The mixed-capture kernel, shared by raw and packet receivers and
@@ -2375,7 +2333,7 @@ impl ReceiverCore {
         mut event: impl FnMut(ReceiverReport<ReceiverEvent>) -> T,
         mut convert: impl FnMut(S::Media<'rx>) -> Result<T>,
     ) -> Result<Option<T>> {
-        capture_within(deadline, stop, |attempt| {
+        wait_within(deadline, stop, |attempt| {
             if let Some(pending) = self.take_pending_event_report()? {
                 return Ok(Some(event(pending)));
             }
@@ -2490,7 +2448,7 @@ impl ReceiverCore {
         deadline: Deadline,
         stop: impl Stop,
     ) -> Result<Option<ReceiverReport<SourceNameChange>>> {
-        capture_within(deadline, stop, |attempt| {
+        wait_within(deadline, stop, |attempt| {
             if let Some(change) = self.source_name.lock().pending.take() {
                 return Ok(Some(change));
             }
@@ -3756,7 +3714,7 @@ mod tests {
     }
 
     /// A clock that moves only when a test advances it, to drive
-    /// [`capture_within_clock`].
+    /// [`wait_within_clock`].
     struct FakeClock {
         start: Instant,
         elapsed: Cell<Duration>,
@@ -4658,7 +4616,7 @@ mod tests {
         for count in 1..=IMMEDIATE_NOTIFICATION_RETRIES {
             let clock = FakeClock::new();
             let mut calls = 0;
-            let result = capture_within_clock(
+            let result = wait_within_clock(
                 clock.deadline(Duration::from_secs(1)),
                 |_| {
                     calls += 1;
@@ -4684,7 +4642,7 @@ mod tests {
             let cancelled = AtomicBool::new(false);
             let mut calls = 0;
             let mut pending = false;
-            let result: Result<Option<()>> = capture_within_clock_with_stop(
+            let result: Result<Option<()>> = wait_within_clock_with_stop(
                 clock.deadline(Duration::from_secs(30)),
                 &cancelled,
                 |_| {
@@ -4711,7 +4669,7 @@ mod tests {
     fn cancellation_preserves_the_item_from_the_attempt_in_flight() {
         let clock = FakeClock::new();
         let cancelled = AtomicBool::new(false);
-        let result = capture_within_clock_with_stop(
+        let result = wait_within_clock_with_stop(
             clock.deadline(Duration::from_secs(30)),
             &cancelled,
             |_| {
@@ -4730,7 +4688,7 @@ mod tests {
             let clock = FakeClock::new();
             let mut calls = 0;
             let mut sleeps = 0;
-            let result: Result<Option<()>> = capture_within_clock(
+            let result: Result<Option<()>> = wait_within_clock(
                 clock.deadline(Duration::from_millis(25)),
                 |_| {
                     calls += 1;
@@ -4760,7 +4718,7 @@ mod tests {
             let deadline = clock.deadline(Duration::ZERO);
             clock.advance(spent);
             let mut calls = 0;
-            let result: Result<Option<()>> = capture_within_clock(
+            let result: Result<Option<()>> = wait_within_clock(
                 deadline,
                 |attempt| {
                     calls += 1;
@@ -4780,7 +4738,7 @@ mod tests {
         let clock = FakeClock::new();
         let mut polls = Vec::new();
 
-        let result = capture_within_clock(
+        let result = wait_within_clock(
             clock.deadline(Duration::from_millis(25)),
             |attempt| {
                 polls.push(clock.timeout(attempt));
@@ -4800,7 +4758,7 @@ mod tests {
         let mut polls = Vec::new();
         let mut sleeps = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             clock.deadline(Duration::from_millis(110)),
             |attempt| {
                 let poll = clock.timeout(attempt);
@@ -4832,7 +4790,7 @@ mod tests {
         let clock = FakeClock::new();
         let mut polls = Vec::new();
 
-        let result = capture_within_clock(
+        let result = wait_within_clock(
             clock.deadline(Duration::ZERO),
             |attempt| {
                 polls.push(clock.timeout(attempt));
@@ -4851,7 +4809,7 @@ mod tests {
         let clock = FakeClock::new();
         let mut polls = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             clock.deadline(Duration::ZERO),
             |attempt| {
                 polls.push(clock.timeout(attempt));
@@ -4870,7 +4828,7 @@ mod tests {
         let clock = FakeClock::new();
         let mut polls = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             clock.deadline(Duration::from_millis(120)),
             |attempt| {
                 polls.push(clock.timeout(attempt));
@@ -4893,7 +4851,7 @@ mod tests {
 
         let mut attempts = 0;
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             clock.deadline(Duration::from_millis(105)),
             |attempt| {
                 attempts += 1;
@@ -4922,7 +4880,7 @@ mod tests {
         let clock = FakeClock::new();
         let mut polls = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             clock.deadline(Duration::from_millis(250)),
             |attempt| {
                 let poll = clock.timeout(attempt);
@@ -4955,7 +4913,7 @@ mod tests {
         let mut sleeps = Vec::new();
         let waits = [3, 0, 100].map(Duration::from_millis);
 
-        let result = capture_within_clock(
+        let result = wait_within_clock(
             clock.deadline(Duration::from_secs(1)),
             |attempt| {
                 let Some(wait) = waits.get(polls.len()).copied() else {
@@ -4988,7 +4946,7 @@ mod tests {
         let waits = [3, 100, 0, 130, 100, 40].map(Duration::from_millis);
         let mut attempts = 0;
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             deadline,
             |attempt| {
                 assert!(attempt.0.end() <= deadline.end());
@@ -5015,7 +4973,7 @@ mod tests {
         clock.advance(Duration::from_millis(30));
         let mut polls = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             deadline,
             |attempt| {
                 let poll = clock.timeout(attempt);
@@ -5039,7 +4997,7 @@ mod tests {
         clock.advance(Duration::from_millis(70));
         let mut polls = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             deadline,
             |attempt| {
                 polls.push(clock.timeout(attempt));
@@ -5059,7 +5017,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         let mut polls = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within(deadline, NeverStop, |attempt| {
+        let result: Result<Option<i32>> = wait_within(deadline, NeverStop, |attempt| {
             polls.push(attempt.0.remaining());
             Ok(None)
         });
@@ -5077,7 +5035,7 @@ mod tests {
         let clock = FakeClock::new();
         let attempts = Cell::new(0);
 
-        let result = capture_within_clock(
+        let result = wait_within_clock(
             clock.deadline(Duration::from_millis(50)),
             |_| {
                 attempts.set(attempts.get() + 1);
@@ -5101,7 +5059,7 @@ mod tests {
         let attempts = Cell::new(0);
         let mut sleeps = Vec::new();
 
-        let result: Result<Option<i32>> = capture_within_clock(
+        let result: Result<Option<i32>> = wait_within_clock(
             clock.deadline(Duration::from_secs(1)),
             |_| {
                 attempts.set(attempts.get() + 1);

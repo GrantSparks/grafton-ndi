@@ -15,6 +15,7 @@ use std::{
     fmt,
     marker::PhantomData,
     num::NonZeroU32,
+    ops::ControlFlow,
     ptr,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -35,8 +36,8 @@ use crate::{
     receiver::Tally,
     source_retention::RetainedSources,
     sys::{self, bindings::*},
-    timeout::Deadline,
-    to_ms_checked, Error, Ndi, Rejected, Result,
+    timeout::{wait_within, Deadline},
+    to_ms_checked, Error, Interruptible, Ndi, Rejected, Result,
 };
 
 #[cfg(feature = "advanced")]
@@ -1391,6 +1392,27 @@ pub(crate) mod in_flight {
 }
 
 use in_flight::VideoPipeline;
+
+impl<M: SenderMode, B> Interruptible<'_, Sender<M>, B> {
+    /// Wait for a receiver in bounded steps, checking before each retry.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Sender::wait_for_connection`].
+    #[doc(alias = "NDIlib_send_get_no_connections")]
+    pub fn wait_for_connection(
+        &self,
+        timeout: Duration,
+    ) -> Result<ControlFlow<B, Option<NonZeroU32>>> {
+        self.wait(timeout, |sender, deadline, stop| {
+            wait_within(deadline, stop, |attempt| {
+                sender
+                    .connection_count_with_timeout(attempt.0.remaining_ms())
+                    .map(NonZeroU32::new)
+            })
+        })
+    }
+}
 
 impl<M: SenderMode> fmt::Debug for Sender<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

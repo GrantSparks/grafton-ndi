@@ -27,6 +27,9 @@ API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/READM
   The two cursors then advance independently on the same finder.
 - `Source::is_empty` identifies the descriptors that receivers interpret as
   disconnect requests. An address alone still selects a target.
+- `Interruptible` lets callers stop synchronous receiver, finder and sender
+  waits between bounded attempts. The checkpoint runs on the calling thread
+  after native guards have been released and shares the original wait budget.
 
 ## [3.1.0] - 2026-12-18
 

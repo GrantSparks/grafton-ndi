@@ -21,6 +21,7 @@ use std::{
     hash::{Hash, Hasher},
     net::IpAddr,
     num::NonZeroU16,
+    ops::ControlFlow,
     ptr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -31,7 +32,7 @@ use crate::{
     list_setting::list_cstring,
     sys::{self, bindings::*},
     timeout::{Deadline, NeverStop, Stop, StopResult, POLL_INTERVAL},
-    Error, Ndi, ResourceKind, Result,
+    Error, Interruptible, Ndi, ResourceKind, Result,
 };
 
 /// Configuration for NDI source discovery.
@@ -595,6 +596,31 @@ impl SourceWatch<'_> {
         Ok(value)
     }
 
+    // Re-snapshot on a report or at the end of the window. A callback
+    // must be able to use this same finder, so give up the native waiter
+    // role as well as the mutex between steps. Other waiters can retain
+    // the leader role and check cancellation directly in ChangeFeed.
+    fn wait_for_rescan<S: Stop>(
+        &mut self,
+        deadline: Deadline,
+        stop: S,
+    ) -> std::result::Result<(), S::Stopped> {
+        if !S::HAS_CALLBACK {
+            self.wait_until(deadline, stop);
+            return Ok(());
+        }
+        stop.checkpoint()?;
+        while !deadline.is_expired() {
+            let step = deadline.within_at(std::time::Instant::now(), POLL_INTERVAL);
+            let changed = self.wait_until(step, NeverStop);
+            stop.checkpoint()?;
+            if changed {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn wait_until(&mut self, deadline: Deadline, stop: impl Stop) -> bool {
         let (changed, observation) =
             SourceCursor::wait(self.finder, self.cursor.observed(), deadline, stop);
@@ -888,6 +914,12 @@ impl Finder {
                 if let Some(expired) = wait.expiration() {
                     return Ok(Err(expired));
                 }
+                if S::HAS_CALLBACK {
+                    stop.checkpoint()?;
+                    if let Some(expired) = wait.expiration() {
+                        return Ok(Err(expired));
+                    }
+                }
             }
         } else {
             match wait.lock(&self.sources_lock) {
@@ -1042,10 +1074,9 @@ impl Finder {
             if deadline.is_expired() {
                 return Ok(Ok(DiscoveryPoll::Complete));
             }
-            // Block until the source list changes or the window ends; either
-            // way the next iteration re-snapshots. The wait is rounded up, so
-            // the last one lasts until the deadline rather than polling.
-            watch.wait_until(deadline, stop);
+            if let Err(stopped) = watch.wait_for_rescan(deadline, stop) {
+                return Ok(Err(stopped));
+            }
         }
     }
 
@@ -1238,6 +1269,58 @@ impl Finder {
             DiscoveryPoll::SnapshotBusy => DiscoveryOutcome::SnapshotBusy(window.sources),
             DiscoveryPoll::Selected(never) => match never {},
         }))
+    }
+}
+
+impl<B> Interruptible<'_, Finder, B> {
+    /// Copy a serialized snapshot. Check between contended lock attempts.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Finder::current_sources`].
+    #[doc(alias = "NDIlib_find_get_current_sources")]
+    pub fn current_sources(&self) -> Result<ControlFlow<B, Vec<Source>>> {
+        self.owner
+            .current_sources_stoppable(&self.checkpoint)
+            .map(discovery_flow)
+    }
+
+    /// Accumulate distinct sources over one discovery window, checking between waits.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Finder::find_sources`].
+    #[doc(alias = "NDIlib_find_get_current_sources")]
+    #[doc(alias = "NDIlib_find_wait_for_sources")]
+    pub fn find_sources(&self, timeout: Duration) -> Result<ControlFlow<B, Vec<Source>>> {
+        self.owner
+            .find_sources_until(Deadline::after(timeout)?, &self.checkpoint)
+            .map(discovery_flow)
+    }
+
+    /// Stop on the first exact match, timeout or interruption.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Finder::find_source_by_name`].
+    #[doc(alias = "NDIlib_find_get_current_sources")]
+    #[doc(alias = "NDIlib_find_wait_for_sources")]
+    pub fn find_source_by_name(
+        &self,
+        name: &str,
+        timeout: Duration,
+    ) -> Result<ControlFlow<B, Option<Source>>> {
+        let (name, deadline) = checked_name_lookup(name, timeout)?;
+        self.owner
+            .find_source_by_name_until(name.as_str(), deadline, &self.checkpoint)
+            .map(discovery_flow)
+    }
+}
+
+fn discovery_flow<T, B>(result: std::result::Result<T, B>) -> ControlFlow<B, T> {
+    match result {
+        Ok(value) => ControlFlow::Continue(value),
+        Err(stopped) => ControlFlow::Break(stopped),
     }
 }
 

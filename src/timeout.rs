@@ -8,6 +8,8 @@
 //! timeout and takes every wait from what is left of it.
 
 use std::{
+    cell::Cell,
+    ops::ControlFlow,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -22,6 +24,7 @@ mod stop_sealed {
     pub trait Sealed {}
     impl Sealed for super::NeverStop {}
     impl Sealed for &std::sync::atomic::AtomicBool {}
+    impl<B> Sealed for &super::Checkpoint<'_, B> {}
 }
 
 /// Whether a wait may begin another attempt. Checked only between attempts,
@@ -29,10 +32,105 @@ mod stop_sealed {
 pub(crate) trait Stop: stop_sealed::Sealed + Copy {
     /// Whether the caller can request cancellation while a wait is running.
     const CAN_STOP: bool;
+    /// A callback needs the native change-feed leader to step down first.
+    const HAS_CALLBACK: bool = false;
     type Stopped;
+    /// A passive observation, safe even under an internal lock.
     fn check(&self) -> std::result::Result<(), Self::Stopped>;
+    /// May run application code. Call only between attempts after releasing
+    /// every guard, including any native waiter role.
+    fn checkpoint(&self) -> std::result::Result<(), Self::Stopped> {
+        self.check()
+    }
     fn is_stopped(&self) -> bool {
         self.check().is_err()
+    }
+}
+
+/// Synchronous waits with a caller-supplied interruption checkpoint.
+///
+/// The callback runs on the calling thread between bounded attempts, outside
+/// native locks and media borrows. Return [`ControlFlow::Continue`] to spend
+/// the rest of the original deadline or [`ControlFlow::Break`] to return
+/// your own interruption value. The outer [`Result`] reports NDI errors.
+///
+/// An immediate poll needs no callback. A native attempt can wait up to
+/// 100 ms. An in-flight call, validation or copy runs to completion, so a
+/// successfully delivered item can win a race with an interrupt.
+///
+/// ```no_run
+/// use grafton_ndi::{Interruptible, Receiver};
+/// use std::{ops::ControlFlow, time::Duration};
+/// # fn example(receiver: &Receiver, cancelled: &std::sync::atomic::AtomicBool) -> grafton_ndi::Result<()> {
+/// let check = || if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+///     ControlFlow::Break(())
+/// } else {
+///     ControlFlow::Continue(())
+/// };
+/// match Interruptible::new(receiver, &check).capture_video(Duration::from_secs(5))? {
+///     ControlFlow::Continue(Some(_frame)) => println!("received a frame"),
+///     ControlFlow::Continue(None) => println!("timed out"),
+///     ControlFlow::Break(()) => println!("interrupted"),
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub struct Interruptible<'a, T, B> {
+    pub(crate) owner: &'a T,
+    pub(crate) checkpoint: Checkpoint<'a, B>,
+}
+
+impl<T: std::fmt::Debug, B> std::fmt::Debug for Interruptible<'_, T, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Interruptible")
+            .field("owner", self.owner)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, T, B> Interruptible<'a, T, B> {
+    /// Borrow a receiver, finder or sender and the callback for its waits.
+    pub fn new(owner: &'a T, checkpoint: &'a dyn Fn() -> ControlFlow<B>) -> Self {
+        Self {
+            owner,
+            checkpoint: Checkpoint(checkpoint),
+        }
+    }
+
+    // Capture and connection waits use None for both cancellation and
+    // timeout internally. Retain the caller's break value for this call only.
+    pub(crate) fn wait<R>(
+        &self,
+        timeout: Duration,
+        work: impl FnOnce(&T, Deadline, &Checkpoint<'_, ()>) -> Result<Option<R>>,
+    ) -> Result<ControlFlow<B, Option<R>>> {
+        let deadline = Deadline::after(timeout)?;
+        let interrupted = Cell::new(None);
+        let check = || (self.checkpoint.0)().map_break(|value| interrupted.set(Some(value)));
+        let item = work(self.owner, deadline, &Checkpoint(&check))?;
+        Ok(match interrupted.into_inner() {
+            Some(value) => ControlFlow::Break(value),
+            None => ControlFlow::Continue(item),
+        })
+    }
+}
+
+pub(crate) struct Checkpoint<'a, B>(&'a dyn Fn() -> ControlFlow<B>);
+
+impl<B> Stop for &Checkpoint<'_, B> {
+    const CAN_STOP: bool = true;
+    const HAS_CALLBACK: bool = true;
+    type Stopped = B;
+
+    fn check(&self) -> std::result::Result<(), B> {
+        Ok(())
+    }
+
+    fn checkpoint(&self) -> std::result::Result<(), B> {
+        match (self.0)() {
+            ControlFlow::Continue(()) => Ok(()),
+            ControlFlow::Break(value) => Err(value),
+        }
     }
 }
 
@@ -205,6 +303,103 @@ impl Deadline {
     }
 }
 
+/// The pause after an attempt that returned before its own end without a
+/// value: the SDK's early return, which would otherwise busy-wait.
+pub(crate) const EARLY_RETURN_PAUSE: Duration = Duration::from_millis(10);
+
+/// Maximum consecutive notifications retried without yielding. An idle
+/// response always backs off; an endless notification stream must do so too.
+pub(crate) const IMMEDIATE_NOTIFICATION_RETRIES: usize = 8;
+
+pub(crate) enum Retry<T> {
+    Item(T),
+    Progress,
+    Idle,
+}
+
+impl<T> From<Option<T>> for Retry<T> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Idle, Self::Item)
+    }
+}
+
+/// Share one deadline across receiver captures and interruptible sender
+/// connection queries. A zero budget still admits the first attempt. Native
+/// errors and delivered items end the wait before any checkpoint can run.
+pub(crate) fn wait_within<T, R: Into<Retry<T>>>(
+    deadline: Deadline,
+    stop: impl Stop,
+    attempt: impl FnMut(Attempt) -> Result<R>,
+) -> Result<Option<T>> {
+    wait_within_clock_with_stop(deadline, stop, attempt, Instant::now, std::thread::sleep)
+}
+
+/// [`wait_within`] with `now` reading the clock and `sleep` pausing, so
+/// that a test can drive the loop with a clock of its own.
+///
+/// The first attempt is made even when nothing is left of `deadline`, so a
+/// spent or zero budget makes exactly one attempt, with a zero timeout.
+///
+/// Idle early returns and exhausted notification bursts are followed by
+/// [`EARLY_RETURN_PAUSE`], never past the end of `deadline`. Notifications
+/// otherwise retry immediately. An attempt that waited
+/// until its end is followed at once by the next, so that a frame arriving in
+/// between is not delayed by a pause.
+#[cfg(test)]
+pub(crate) fn wait_within_clock<T, R: Into<Retry<T>>>(
+    deadline: Deadline,
+    attempt: impl FnMut(Attempt) -> Result<R>,
+    now: impl FnMut() -> Instant,
+    sleep: impl FnMut(Duration),
+) -> Result<Option<T>> {
+    wait_within_clock_with_stop(deadline, NeverStop, attempt, now, sleep)
+}
+
+pub(crate) fn wait_within_clock_with_stop<T, R: Into<Retry<T>>, S: Stop>(
+    deadline: Deadline,
+    stop: S,
+    mut attempt: impl FnMut(Attempt) -> Result<R>,
+    mut now: impl FnMut() -> Instant,
+    mut sleep: impl FnMut(Duration),
+) -> Result<Option<T>> {
+    let mut notifications = 0;
+    loop {
+        let this = Attempt(deadline.within_at(now(), POLL_INTERVAL));
+        let progress = match attempt(this)?.into() {
+            Retry::Item(value) => return Ok(Some(value)),
+            Retry::Progress => true,
+            Retry::Idle => false,
+        };
+        let mut returned = now();
+        if deadline.remaining_at(returned).is_zero() {
+            return Ok(None);
+        }
+        if returned < this.0.end() && (!progress || notifications >= IMMEDIATE_NOTIFICATION_RETRIES)
+        {
+            // Before the attempt's end, and so before the deadline's.
+            sleep(EARLY_RETURN_PAUSE.min(deadline.remaining_at(returned).duration()));
+            returned = now();
+            notifications = 0;
+        } else if progress && returned < this.0.end() {
+            notifications += 1;
+        } else {
+            notifications = 0;
+        }
+        // The attempt has returned without an item. All native guards are
+        // gone. Time spent servicing the checkpoint counts against this wait.
+        if deadline.remaining_at(returned).is_zero()
+            || stop.checkpoint().is_err()
+            || (S::HAS_CALLBACK && deadline.remaining_at(now()).is_zero())
+        {
+            return Ok(None);
+        }
+    }
+}
+
+/// A single attempt, bounded by both the caller's deadline and the poll interval.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Attempt(pub(crate) Deadline);
+
 /// Each wait and the SDK timeout it becomes, `None` where it is refused.
 #[cfg(test)]
 pub(crate) fn rounding_table() -> [(Duration, Option<u32>); 9] {
@@ -226,6 +421,54 @@ pub(crate) fn rounding_table() -> [(Duration, Option<u32>); 9] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interruptible_wait_honors_the_first_poll_and_original_deadline() {
+        for (budget, stop, polls, expected) in [
+            (0, true, &[0][..], ControlFlow::Continue(None)),
+            (250, true, &[100], ControlFlow::Break("cancel")),
+            (115, false, &[100], ControlFlow::Continue(None)),
+            (250, false, &[100, 100, 10], ControlFlow::Continue(None)),
+        ] {
+            let now = Cell::new(Instant::now());
+            let mut attempts = Vec::new();
+            let check = || {
+                now.set(now.get() + Duration::from_millis(20));
+                if stop {
+                    ControlFlow::Break("cancel")
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            let wait = Interruptible::new(&(), &check);
+            let result = wait.wait(Duration::from_millis(budget), |(), deadline, checkpoint| {
+                now.set(deadline.end() - Duration::from_millis(budget));
+                wait_within_clock_with_stop(
+                    deadline,
+                    checkpoint,
+                    |attempt| {
+                        attempts.push(attempt.0.remaining_at(now.get()).millis());
+                        now.set(attempt.0.end());
+                        Ok(None::<()>)
+                    },
+                    || now.get(),
+                    |_| panic!("a full wait cannot need backoff"),
+                )
+            });
+            assert_eq!(result.unwrap(), expected);
+            assert_eq!(attempts, polls);
+        }
+    }
+
+    #[test]
+    fn interruptible_wait_does_not_check_over_a_delivered_item() {
+        let never = || -> ControlFlow<()> { panic!("item already delivered") };
+        let result = Interruptible::new(&(), &never)
+            .wait(Duration::from_secs(1), |(), deadline, stop| {
+                wait_within(deadline, stop, |_| Ok(Some(42)))
+            });
+        assert_eq!(result.unwrap(), ControlFlow::Continue(Some(42)));
+    }
 
     #[test]
     fn synchronous_stops_are_uninhabited_and_cancellable_stops_are_values() {
