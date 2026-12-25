@@ -196,6 +196,13 @@ and isolated live results, every archive digest and job hash, the wheel's
 RECORD, source files, metadata and SBOM. It copies the tested wheels
 directly. No rebuild or SDK installation takes place during promotion.
 
+If a job fails, investigate it before retrying. A failed-job rerun can
+reuse successful jobs from the same run and revision. The final attempt
+must pass every gate and provide the successful job logs for all three
+platforms. The verifier matches each logged upload name and artifact ID
+to the latest upload for that platform. The manifest records the final
+attempt and each wheel's original build attempt.
+
 Only after approval, a maintainer with release access can publish the
 reviewed set from the same checkout before the Actions artifacts expire.
 

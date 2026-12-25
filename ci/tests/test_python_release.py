@@ -68,11 +68,14 @@ class Candidate:
             job = self.job(name, (release.BUILD, release.UPLOAD, *extra))
             filename, data = distribution(target, release.package_version(), release.crate_version())
             artifact = archive({filename: data})
+            upload = f'grafton-ndi-python-{target}-2'
             self.downloads[f'actions/artifacts/{job + 10}/zip'] = artifact
             self.downloads[f'actions/jobs/{job}/logs'] = (
-                f'2026-01-01T00:00:00Z Tested {filename} SHA-256 {release.sha256(data)}\r\n').encode()
+                f'2026-01-01T00:00:00Z Tested {filename} SHA-256 {release.sha256(data)}\r\n'
+                f'2026-01-01T00:00:01Z Artifact {upload} successfully finalized. Artifact ID {job + 10}\r\n'
+            ).encode()
             self.items.append({
-                'id': job + 10, 'name': f'grafton-ndi-python-{target}-2',
+                'id': job + 10, 'name': upload,
                 'digest': 'sha256:' + release.sha256(artifact), 'size_in_bytes': len(artifact),
                 'expired': False, 'expires_at': '2100-01-01T00:00:00Z',
                 'workflow_run': {'id': 42, 'head_branch': 'main', 'head_sha': SHA,
@@ -120,6 +123,29 @@ class Release(unittest.TestCase):
                 self.assertEqual(z.read(name), (self.stage / name).read_bytes())
             self.assertIn(f"{item['sha256']}  {name}\n", (self.stage / 'SHA256SUMS').read_text())
 
+    def test_failed_job_retry_keeps_only_uploads_proven_by_the_successful_attempt(self):
+        # Linux reran and uploaded again. GitHub retained the other jobs' logs.
+        rerun = self.api.items[0]
+        old = dict(rerun, id=99, name=rerun['name'][:-1] + '1', expired=True)
+        self.api.items.insert(0, old)
+        for job, item in enumerate(self.api.items[2:], 3):
+            original = item['name']
+            item['name'] = original[:-1] + '1'
+            key = f'actions/jobs/{job}/logs'
+            self.api.downloads[key] = self.api.downloads[key].replace(original.encode(), item['name'].encode())
+        result = release.prepare(self.api, 42, self.stage)
+        self.assertEqual(result['attempt'], 2)
+        self.assertEqual([w['build_attempt'] for w in result['wheels']], [2, 1, 1])
+        self.assertEqual([w['artifact_id'] for w in result['wheels']], [12, 13, 14])
+
+        # The previous Linux upload cannot replace a missing retry, even
+        # with identical wheel bytes, run, commit, tree and package version.
+        self.api.items.remove(rerun)
+        old['expired'] = False
+        self.api.downloads['actions/artifacts/99/zip'] = self.api.downloads['actions/artifacts/12/zip']
+        with self.assertRaisesRegex(ValueError, 'successful job upload'):
+            release.prepare(self.api, 42, self.stage)
+
     def test_rejects_wrong_revision_event_attempt_or_gate(self):
         for change in (
             lambda c: c.run.update(event='pull_request'),
@@ -134,11 +160,16 @@ class Release(unittest.TestCase):
             lambda c: c.jobs[1]['steps'].pop(2),
             lambda c: c.items.pop(),
             lambda c: c.items.append(c.items[0]),
+            lambda c: c.items[0].update(name='grafton-ndi-python-Linux-X64-3'),
+            lambda c: c.items[1].update(name='grafton-ndi-python-macOS-ARM64-0'),
             lambda c: c.items[0].update(expired=True),
             lambda c: c.items[0].update(expires_at='2000-01-01T00:00:00Z'),
             lambda c: c.items[0]['workflow_run'].update(head_sha=TREE),
             lambda c: c.items[0].update(digest='sha256:' + '0' * 64),
-            lambda c: c.downloads.update({'actions/jobs/2/logs': b'no tested wheel'}),
+            lambda c: c.downloads.update({'actions/jobs/2/logs': c.downloads['actions/jobs/2/logs'].splitlines()[1]}),
+            lambda c: c.downloads.update({'actions/jobs/2/logs': c.downloads['actions/jobs/2/logs'].splitlines()[0]}),
+            lambda c: c.downloads.update({'actions/jobs/2/logs': c.downloads['actions/jobs/2/logs'].replace(
+                b'Artifact ID 12', b'Artifact ID 99')}),
         ):
             with self.subTest(line=change.__code__.co_firstlineno):
                 candidate = Candidate()

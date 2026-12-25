@@ -28,8 +28,7 @@ from verified_tree import GitHub, WORKFLOW, checked_out_tree, positive_id
 
 REPOSITORY = 'GrantSparks/grafton-ndi'
 MANIFEST = 'manifest.json'
-# Only these optimized jobs own release artifacts. Require the current
-# attempt's complete set even when GitHub reruns just the failed jobs.
+# Only these optimized jobs own release artifacts.
 TARGETS = {
     'Linux-X64': ('sdk (linux-x64 standard-6.4)', LINUX_TAGS),
     'macOS-ARM64': ('test (macos-15)', ('macosx_11_0_arm64',)),
@@ -75,16 +74,26 @@ def successful_job(jobs, run, name, steps):
 
 
 def select_artifacts(artifacts, run):
+    """Keep the newest upload per platform and require its receipt in the gated job."""
     prefix = 'grafton-ndi-python-'
-    suffix = f"-{run['run_attempt']}"
     selected = {}
+    seen = set()
     for item in artifacts:
         name = item['name']
-        if not (name.startswith(prefix) and name.endswith(suffix)):
+        if not name.startswith(prefix):
             continue
-        target = name[len(prefix):-len(suffix)]
-        if target not in TARGETS or target in selected or not positive_id(item['id']):
+        target, _, number = name[len(prefix):].rpartition('-')
+        if (target not in TARGETS or name in seen or not positive_id(item['id'])
+                or not re.fullmatch(r'[1-9][0-9]*', number) or int(number) > run['run_attempt']):
             raise ValueError(f'unexpected or duplicate artifact {name}')
+        seen.add(name)
+        attempt = int(number)
+        if target not in selected or attempt > selected[target][0]:
+            selected[target] = attempt, item
+    if selected.keys() != TARGETS.keys() or len({item['id'] for _, item in selected.values()}) != len(TARGETS):
+        raise ValueError('expected one distinct, current artifact for every platform')
+    for _, item in selected.values():
+        name = item['name']
         if item['expired'] is not False or datetime.fromisoformat(item['expires_at']) <= datetime.now(timezone.utc):
             raise ValueError(f'expired artifact {name}')
         proof = item['workflow_run']
@@ -92,13 +101,16 @@ def select_artifacts(artifacts, run):
                 or proof['repository_id'] != run['repository']['id']
                 or proof['head_repository_id'] != run['repository']['id']):
             raise ValueError(f'artifact {name} belongs to a different run or revision')
-        selected[target] = item
-    if selected.keys() != TARGETS.keys() or len({item['id'] for item in selected.values()}) != len(TARGETS):
-        raise ValueError('expected one distinct, current artifact for every platform')
     return selected
 
 
 def wheel_bytes(data, item, filename, log):
+    # A failed-job rerun carries successful jobs into the new attempt with
+    # their original logs. Only those logs can vouch for an earlier upload.
+    uploads = re.findall(rb'(?m)^\S+Z Artifact (grafton-ndi-python-\S+) successfully finalized\. '
+                         rb'Artifact ID ([0-9]+)\r?$', log)
+    if uploads != [(item['name'].encode(), str(item['id']).encode())]:
+        raise ValueError(f'{filename} does not match the successful job upload')
     if len(data) != item['size_in_bytes'] or 'sha256:' + sha256(data) != item['digest']:
         raise ValueError(f"artifact {item['id']} checksum or size mismatch")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -179,7 +191,7 @@ def prepare(api, run_id, stage):
     wheels = []
     common_metadata = None
     for target, (job_name, tags) in TARGETS.items():
-        item = selected[target]
+        build_attempt, item = selected[target]
         runner = target.split('-')[0]
         checks = (BUILD, UPLOAD) + (LINUX_CHECKS if runner == 'Linux' else ())
         job = successful_job(jobs['jobs'], run, job_name, checks)
@@ -195,7 +207,8 @@ def prepare(api, run_id, stage):
             raise ValueError('package metadata differs across platforms')
         common_metadata = metadata
         wheels.append({'filename': filename, 'sha256': sha256(data), 'platform_tags': list(tags),
-                       'job_id': job, 'artifact_id': item['id'], 'artifact_digest': item['digest']})
+                       'job_id': job, 'build_attempt': build_attempt,
+                       'artifact_id': item['id'], 'artifact_digest': item['digest']})
     manifest = {'repository': REPOSITORY, 'tag': tag, 'version': version, 'rust_version': rust,
                 'requires_python': requires_python,
                 'abi': ABI, 'commit': run['head_sha'], 'tree': tree, 'run_id': run_id, 'attempt': attempt,
