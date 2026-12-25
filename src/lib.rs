@@ -168,6 +168,9 @@ pub use {
     sender::{AudioSendMode, RawSend, RawVideo, Sender, SenderMode, SenderOptions},
 };
 
+/// Version of this Rust crate, independent of the loaded NDI runtime.
+pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use color_info::{ColorInfo, ColorPrimaries, TransferFunction, YuvMatrix};
 pub use media::{FourCc, FrameRate, MediaTypes, PictureAspectRatio, StreamTier};
 pub use rejected::Rejected;

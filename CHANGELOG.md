@@ -18,6 +18,8 @@ API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/READM
   access, ownership and guard lifetimes are unchanged. See the
   [packed image example](https://github.com/GrantSparks/grafton-ndi/blob/main/examples/packed_image.rs)
   and [#573](https://github.com/GrantSparks/grafton-ndi/issues/573).
+- `CRATE_VERSION`, `RuntimeFeature::all()` and `RuntimeFeature::name()` let
+  diagnostics report the bound Rust version and enumerate native capabilities.
 
 ## [3.1.0] - 2026-12-18
 

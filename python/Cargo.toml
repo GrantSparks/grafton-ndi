@@ -1,0 +1,19 @@
+[package]
+name = "grafton-ndi-python"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+license = "Apache-2.0 AND MIT"
+
+# Resolve extension dependencies separately from the published Rust crate.
+[workspace]
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+grafton-ndi = { path = ".." }
+parking_lot = "0.12.5"
+pyo3 = { version = "0.30.1", features = ["abi3-py311", "multiple-pymethods"] }

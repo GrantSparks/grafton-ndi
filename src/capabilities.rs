@@ -276,7 +276,7 @@ macro_rules! runtime_features {
             pub(crate) const UNIT: [Self; [$(Index::$Variant),+].len()] = [$(Self::$Variant),+];
 
             /// Every capability, including variants with a preset.
-            pub(crate) fn all() -> impl Iterator<Item = Self> {
+            pub fn all() -> impl Iterator<Item = Self> {
                 let features = Self::UNIT.into_iter();
                 #[cfg(feature = "advanced")]
                 let features = features.chain(PassthroughPreset::ALL.map(Self::Passthrough));
@@ -293,8 +293,10 @@ macro_rules! runtime_features {
                 }
             }
 
-            /// The one name the capability is reported under.
-            pub(crate) fn name(self) -> &'static str {
+            /// Diagnostic name of this operation group. Compressed passthrough
+            /// presets share the same group name.
+            #[must_use]
+            pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$Variant => $name,)+
                     #[cfg(feature = "advanced")]

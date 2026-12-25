@@ -1,0 +1,25 @@
+[build-system]
+requires = ["maturin>=1.14,<2"]
+build-backend = "maturin"
+
+[project]
+name = "grafton-ndi"
+dynamic = ["version"]
+description = "Discover NDI sources and exchange video, audio and metadata with Python"
+readme = "README.md"
+requires-python = ">=3.11,<3.16"
+license = "Apache-2.0 AND MIT"
+classifiers = [
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/GrantSparks/grafton-ndi"
+Issues = "https://github.com/GrantSparks/grafton-ndi/issues"
+
+[tool.maturin]
+module-name = "grafton_ndi._native"
+bindings = "pyo3"
+locked = true
