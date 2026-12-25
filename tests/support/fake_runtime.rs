@@ -546,6 +546,14 @@ mod objects {
         fn NDIlib_send_send_video_v2(p_instance: NDIlib_send_instance_t, _p_video_data: *const NDIlib_video_frame_v2_t) {
             let sender = unsafe { &mut *p_instance.cast::<Sender>() };
             log("sender-send");
+            #[cfg(fake_capture)]
+            if std::env::var_os("GRAFTON_FAKE_SEND_GATE").is_some() {
+                // A synchronous caller keeps the frame live until we return.
+                let frame = unsafe { &*_p_video_data };
+                log(&format!("sender-data:{}", frame.p_data as usize));
+                wait_at_gate("GRAFTON_FAKE_SEND_GATE");
+                log(&format!("sender-pixel:{}", unsafe { frame.p_data.read_volatile() }));
+            }
             unsafe { sender.complete() };
         }
     }

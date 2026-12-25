@@ -52,3 +52,12 @@ class Offline(unittest.TestCase):
                 self.assertRaises(ndi.InvalidTimeoutError),
             ):
                 ndi.find_sources(timeout=timeout)
+
+    def test_optional_numpy(self):
+        frame = ndi.VideoFrame.from_buffer(
+            bytes(32), width=4, height=2, pixel_format=ndi.PixelFormat.BGRA
+        )
+        self.assertNotIn("numpy", sys.modules)
+        with self.assertRaises(ModuleNotFoundError):
+            frame.to_numpy()
+        self.assertEqual(memoryview(frame).nbytes, 32)

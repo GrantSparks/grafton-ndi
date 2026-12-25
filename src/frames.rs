@@ -2575,6 +2575,34 @@ pub enum AudioFormat {
 crate::media::decoded_variants!(AudioFormat: Fltp);
 
 impl AudioFormat {
+    /// Minimum storage in bytes for the given planar audio geometry.
+    ///
+    /// `None` selects tightly packed channels. An explicit byte stride includes
+    /// any inter-channel padding. The extent ends at the last active sample,
+    /// as for [`BorrowedAudioFrame::builder`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFrame`] for invalid sample rate, counts, stride
+    /// or storage exceeding the audio size limit.
+    pub fn buffer_len(
+        self,
+        sample_rate: u32,
+        channels: u32,
+        samples_per_channel: u32,
+        channel_stride_bytes: Option<usize>,
+    ) -> Result<usize> {
+        let layout = ValidatedAudioLayout::new_uncompressed(
+            self,
+            sample_rate,
+            channels,
+            samples_per_channel,
+            channel_stride_bytes,
+        )?;
+        // Validation has already bounded the complete byte extent.
+        Ok(layout.sample_count() * size_of::<f32>())
+    }
+
     /// The SDK's FourCC for this format.
     pub(crate) const fn to_sdk(self) -> NDIlib_FourCC_audio_type_e {
         match self {
@@ -3781,6 +3809,12 @@ mod tests {
         let packed =
             ValidatedAudioLayout::new_uncompressed(AudioFormat::Fltp, 48_000, 3, 5, None).unwrap();
         assert_eq!(packed.sample_count(), 15);
+        let bytes = |stride| AudioFormat::Fltp.buffer_len(48_000, 3, 5, stride);
+        assert_eq!(bytes(None).unwrap(), 60);
+        assert_eq!(bytes(Some(32)).unwrap(), 84);
+        for stride in [0, 16, 21, usize::MAX] {
+            assert!(bytes(Some(stride)).is_err());
+        }
         assert_eq!(extent(3, 5, 5).unwrap(), 15);
         // Padding between channels counts, trailing padding does not.
         assert_eq!(extent(3, 5, 8).unwrap(), 2 * 8 + 5);

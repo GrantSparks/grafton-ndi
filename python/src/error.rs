@@ -1,7 +1,7 @@
 //! Translate typed failures at the boundary, independently of diagnostic text.
 use grafton_ndi::{Error, InputDefect};
 use pyo3::{
-    exceptions::{PyException, PyValueError},
+    exceptions::{PyBufferError, PyException, PyValueError},
     prelude::*,
 };
 use std::time::Duration;
@@ -25,6 +25,9 @@ exceptions! {
     InitializationError: NdiError, "NDI initialization failed.";
     CapabilityError: NdiError, "The runtime or this build lacks a required capability.";
     ResourceLimitError: NdiError, "A native operation exceeded its resource budget.";
+    ConnectionLostError: NdiError, "A receiver reported connection loss.";
+    MalformedMediaError: NdiError, "Native media did not pass validation.";
+    UnsupportedLayoutError: PyBufferError, "The requested view cannot represent this media layout.";
     ClosedError: NdiError, "The handle was closed.";
     InvalidTimeoutError: PyValueError, "The wait is outside the supported finite range in seconds.";
 }
@@ -41,6 +44,8 @@ pub fn translate(error: Error) -> PyErr {
         Error::UnsupportedCapability { .. } => CapabilityError::new_err(message),
         Error::ResourceLimit { .. } | Error::AllocationFailed(_) => ResourceLimitError::new_err(message),
         Error::InvalidInput(InputDefect::TimeoutTooLong { .. } | InputDefect::TimeoutInstantOverflow { .. }) => InvalidTimeoutError::new_err(message),
+        Error::ConnectionLost | Error::NotConnected => ConnectionLostError::new_err(message),
+        Error::InvalidFrame(_) | Error::InvalidUtf8(_) => MalformedMediaError::new_err(message),
         Error::InvalidInput(_) | Error::InvalidCString(_) => PyValueError::new_err(message),
         _ => NdiError::new_err(message),
     }
@@ -60,4 +65,9 @@ pub fn seconds(value: f64) -> PyResult<Duration> {
     } else {
         duration
     })
+}
+
+/// A rejected caller buffer is an input error, distinct from malformed captured media.
+pub fn invalid_input(error: Error) -> PyErr {
+    PyValueError::new_err(error.to_string())
 }

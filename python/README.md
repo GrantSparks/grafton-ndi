@@ -83,3 +83,175 @@ Live constructors accept an optional `runtime=`. Each child keeps NDI running
 independently. Use `with` or repeated-safe `close()` for deterministic release.
 Synchronous calls release the GIL for native work. Close rejects new calls
 with `ClosedError` and lets admitted calls finish before freeing the handle.
+
+## Capture media
+
+The [receive example](https://github.com/GrantSparks/grafton-ndi/blob/main/python/examples/receive.py)
+keeps a frame after its receiver closes and also shows a mixed reader.
+
+```python
+import grafton_ndi as ndi
+
+def snapshot(source: ndi.Source) -> memoryview | None:
+    with ndi.Receiver(source, color_format=ndi.ColorFormat.BGRX_BGRA) as rx:
+        frame = rx.capture_video(timeout=1.0)
+    if frame is None:
+        return None
+    print(frame.pixel_format, frame.frame_rate, frame.scan, frame.picture_aspect_ratio)
+    return memoryview(frame)
+```
+
+`Receiver` starts disconnected when called without a source. It defaults to
+`ColorFormat.BGRX_BGRA`, `Bandwidth.HIGHEST` and `allow_video_fields=True`.
+The actual pixel format and scan mode belong to each delivered frame.
+`capture_video`, `capture_audio` and `capture_metadata` select one medium.
+`capture_any` requests all three and receiver events in the same native wait.
+All four use seconds, default to one second and return `None` on timeout.
+
+```python
+def inspect(rx: ndi.Receiver) -> None:
+    item = rx.capture_any(timeout=0.25)
+    if isinstance(item, ndi.AudioFrame):
+        print(item.sample_rate, item.channels, item.samples_per_channel)
+    elif isinstance(item, ndi.MetadataFrame):
+        print(item.timecode, item.text)
+    elif isinstance(item, ndi.SourceChanged):
+        change = rx.wait_for_source_name_change(timeout=0)
+        if change is not None:
+            print(change.name)
+    elif isinstance(item, ndi.StatusChanged):
+        print(item.connections)
+    elif isinstance(item, ndi.UnknownEvent):
+        print(item.code)
+    elif isinstance(item, ndi.VideoFrame):
+        print(item.pixel_format, item.timestamp)
+```
+
+Typed reads retain event notifications. `next_event(timeout=0)` and
+`capture_any` compete for those coalesced notifications. Several changes can
+produce one event, and another reader can consume it. Check
+`rx.connection_stats()` for current connection count, totals, drops and queue
+depths. A timeout or a missing event cannot establish disconnection.
+`wait_for_source_name_change` returns `None` on timeout and a change whose
+`name` is `None` on observed disconnection. `connection_target()` tracks the
+requested source across `connect_to(source)`, `disconnect()` and `reconnect()`.
+The current peer may have a different name. A native connection-loss error
+raises `ConnectionLostError`. Invalid incoming media raises `MalformedMediaError`.
+
+`timecode` and `timestamp` are signed 100 ns ticks. `None` represents a
+synthesized timecode request or an undefined timestamp. The source determines
+the timestamp origin. Compare only timestamps with a known common origin.
+`frame_rate` is a `fractions.Fraction`.
+
+Standalone metadata is strict UTF-8 text with a timecode. Invalid standalone
+text fails capture. Missing or unreadable attached metadata leaves pixels and
+samples usable. Check `metadata_status` before forwarding.
+
+| `MetadataStatus` | `metadata` | Meaning |
+| --- | --- | --- |
+| `ABSENT` | `None` | No text was supplied |
+| `TEXT` | `str` | Valid UTF-8, including the empty string |
+| `NOT_UTF8` | `None` | Invalid byte sequence |
+| `UNTERMINATED` | `None` | No terminator within 4 MiB |
+
+## Read-only buffers and NumPy
+
+Owned capture copies the active rows or channels once into packed Rust storage,
+then releases the SDK frame. Each [buffer](https://docs.python.org/3/c-api/buffer.html)
+keeps that allocation alive across later calls, receiver close and deletion
+of the original frame. Multiple views may coexist. Even a small slice can
+retain the entire frame. Release views promptly in long-running consumers.
+
+| Object | `memoryview` layout |
+| --- | --- |
+| BGRA, BGRX, RGBA or RGBX `VideoFrame` | Height × width × 4 unsigned bytes, strides `(line_stride_bytes, 4, 1)` |
+| `VideoPlane` | Rows × groups, plus a final component axis for multi-sample groups. Native unsigned 8- or 16-bit samples |
+| `AudioFrame` | Channels × samples per channel, native float32, strides `(channel_stride_bytes, 4)` |
+| `audio.channel(index)` | One zero-based channel, read-only native float32 |
+
+The X in BGRX or RGBX is unused. Only formats with `pixel_format.has_alpha`
+define alpha. For grouped or planar video, `memoryview(frame)` and
+`frame.to_numpy()` raise `UnsupportedLayoutError`. Inspect `frame.planes` in
+storage order. Each plane reports `packing`, `sample_bits`, `groups_per_row`,
+`row_count`, `active_row_bytes` and `row_stride_bytes`. For example, a UYVY
+group is Cb, Y0, Cr, Y1 for two pixels. I420 stores Y, Cb, Cr and YV12
+reverses the last two. A view describes storage without color conversion.
+
+Install `numpy>=2` separately or use the wheel's `numpy` extra. NumPy is
+imported only when requested. `to_numpy(copy=False)` uses
+[NumPy's no-copy contract](https://numpy.org/doc/stable/reference/generated/numpy.asarray.html)
+on the read-only buffer. As with [frombuffer](https://numpy.org/doc/stable/reference/generated/numpy.frombuffer.html),
+the array keeps its owner alive through its base. An unsupported view fails
+instead of silently allocating a converted array. `copy=True` makes an
+independent writable copy. A view of one plane follows the same rules.
+
+```python
+def edit(audio: ndi.AudioFrame) -> None:
+    planar = audio.to_numpy(copy=False)
+    assert planar.shape == (audio.channels, audio.samples_per_channel)
+    interleaved = audio.to_numpy(copy=True, interleaved=True)
+    interleaved *= 0.5
+```
+
+## Send media
+
+The [send example](https://github.com/GrantSparks/grafton-ndi/blob/main/python/examples/send.py)
+builds a frame once and reuses it. A sender accepts captured frames directly.
+
+```python
+from array import array
+from fractions import Fraction
+
+import grafton_ndi as ndi
+
+video = ndi.VideoFrame.from_buffer(
+    bytes([80, 80, 80, 255]) * 640 * 360,
+    width=640, height=360, pixel_format=ndi.PixelFormat.BGRA,
+    frame_rate=Fraction(30000, 1001),
+)
+audio = ndi.AudioFrame.from_buffer(
+    array("f", [0.25] * 960 + [-0.25] * 960),
+    sample_rate=48000, channels=2, samples_per_channel=960,
+)
+with ndi.Sender("Example", clock_video=True, clock_audio=False) as tx:
+    print(tx.source.name)
+    if tx.wait_for_connection(timeout=5) is not None:
+        tx.send_video(video)
+        tx.send_audio(audio)
+        tx.send_metadata(ndi.MetadataFrame("<example/>"))
+```
+
+- Supply a C-contiguous, positive-stride buffer. A video input is a flat
+  sequence of unsigned bytes in SDK plane order, including full padded rows
+  when `line_stride_bytes` is specified. Use native byte order for word
+  samples. Four-slot packed RGB also accepts tightly packed H×W×4 `uint8`.
+  Width must be positive and even. The default rate is 60 fps, scan is
+  progressive and an aspect ratio of zero requests square pixels.
+- Use aligned native float32 audio, either channels × samples or flat. Only a
+  flat input can include `channel_stride_bytes` gaps. Include samples through
+  the final active sample with no padding after the last channel.
+- `from_buffer` checks the exact extent, shape, format and strides. Invalid
+  layouts raise `BufferError` or `ValueError`. Integer range errors raise
+  `OverflowError`. Explicitly pack reversed, strided or converted data first.
+  Each call snapshots external storage under the GIL. Padded inputs need a
+  further packing step. Keep other native writers idle during the snapshot.
+  Afterwards the input can be changed or released.
+- Supply optional `timecode` and attached `metadata` as keyword arguments.
+  Embedded NULs and text exceeding 4 MiB including the terminator are
+  rejected. The sender rejects captured frames with unreadable attached text.
+  The caller supplies any required XML syntax.
+
+Both sender clocks default to enabled. Clocked sends can block to pace output.
+Disable clocks when the application already sets the cadence. The synchronous
+methods reuse the frame's immutable Rust allocation, including any initialized
+SDK tail space hidden from Python. Concurrent video submissions serialize in
+Rust. Audio and metadata can proceed independently. Calls admitted before
+`close()` may finish. Subsequent use raises `ClosedError`. Returning from a send
+means local submission only. Even a positive `connection_count()` cannot
+confirm delivery to a particular receiver.
+
+## License
+
+The wrapper uses Apache-2.0 and generated declarations carry their MIT notice.
+The wheel includes both notices. Obtain the NDI runtime separately under its
+vendor terms. This community project is unaffiliated with NewTek or Vizrt.

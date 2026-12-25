@@ -16,6 +16,10 @@ raw capture exposes incoming frames and their timing. The native SDK performs th
 network and codec work. Applications still need to choose their buffering,
 threading and backpressure policies.
 
+The [Python package](https://github.com/GrantSparks/grafton-ndi/blob/main/python/README.md)
+provides typed discovery, capture and sending for CPython, with read-only
+frame buffers and optional NumPy views.
+
 ## Safety and ownership
 
 Compared with calling the C API directly, grafton-ndi reduces manual lifetime

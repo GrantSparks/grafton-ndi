@@ -20,6 +20,9 @@ API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/READM
   and [#573](https://github.com/GrantSparks/grafton-ndi/issues/573).
 - `CRATE_VERSION`, `RuntimeFeature::all()` and `RuntimeFeature::name()` let
   diagnostics report the bound Rust version and enumerate native capabilities.
+- `AudioFormat::buffer_len` checks planar audio dimensions and reports the
+  required byte extent through the last active sample, including any gaps
+  between channels.
 
 ## [3.1.0] - 2026-12-18
 

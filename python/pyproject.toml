@@ -9,11 +9,15 @@ description = "Discover NDI sources and exchange video, audio and metadata with 
 readme = "README.md"
 requires-python = ">=3.11,<3.16"
 license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE"]
 classifiers = [
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
     "Typing :: Typed",
 ]
+
+[project.optional-dependencies]
+numpy = ["numpy>=2.0"]
 
 [project.urls]
 Repository = "https://github.com/GrantSparks/grafton-ndi"
@@ -23,3 +27,10 @@ Issues = "https://github.com/GrantSparks/grafton-ndi/issues"
 module-name = "grafton_ndi._native"
 bindings = "pyo3"
 locked = true
+
+[tool.ruff]
+target-version = "py311"
+src = [".", "tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
