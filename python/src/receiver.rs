@@ -43,29 +43,48 @@ impl TryFrom<ndi::SourceNameChange> for SourceNameChange {
     }
 }
 
-pub fn event(py: Python<'_>, event: ndi::ReceiverEvent) -> PyResult<Py<PyAny>> {
-    Ok(match event {
-        ndi::ReceiverEvent::StatusChanged(status) => Py::new(
-            py,
-            StatusChanged {
-                connections: status.connections(),
-            },
-        )?
-        .into_any(),
-        ndi::ReceiverEvent::SourceChanged => Py::new(py, SourceChanged)?.into_any(),
-        ndi::ReceiverEvent::Unknown(code) => Py::new(py, UnknownEvent { code })?.into_any(),
-        _ => return Err(NdiError::new_err("unknown receiver event")),
-    })
+// Convert only after Rust releases the SDK guard. Each single-field
+// variant converts directly to its Python type on the delivery thread.
+#[derive(IntoPyObject)]
+pub enum Event {
+    Status(StatusChanged),
+    Source(SourceChanged),
+    Unknown(UnknownEvent),
 }
 
-pub fn item(py: Python<'_>, item: ndi::ReceiverItem) -> PyResult<Py<PyAny>> {
-    Ok(match item {
-        ndi::ReceiverItem::Video(frame) => Py::new(py, VideoFrame::owned(frame)?)?.into_any(),
-        ndi::ReceiverItem::Audio(frame) => Py::new(py, AudioFrame::owned(frame)?)?.into_any(),
-        ndi::ReceiverItem::Metadata(frame) => Py::new(py, MetadataFrame(frame))?.into_any(),
-        ndi::ReceiverItem::Event(value) => event(py, value)?,
-        _ => return Err(NdiError::new_err("unknown receiver item")),
-    })
+impl TryFrom<ndi::ReceiverEvent> for Event {
+    type Error = PyErr;
+    fn try_from(event: ndi::ReceiverEvent) -> PyResult<Self> {
+        Ok(match event {
+            ndi::ReceiverEvent::StatusChanged(status) => Self::Status(StatusChanged {
+                connections: status.connections(),
+            }),
+            ndi::ReceiverEvent::SourceChanged => Self::Source(SourceChanged),
+            ndi::ReceiverEvent::Unknown(code) => Self::Unknown(UnknownEvent { code }),
+            _ => return Err(NdiError::new_err("unknown receiver event")),
+        })
+    }
+}
+
+#[derive(IntoPyObject)]
+pub enum Item {
+    Video(VideoFrame),
+    Audio(AudioFrame),
+    Metadata(MetadataFrame),
+    Event(Event),
+}
+
+impl TryFrom<ndi::ReceiverItem> for Item {
+    type Error = PyErr;
+    fn try_from(item: ndi::ReceiverItem) -> PyResult<Self> {
+        Ok(match item {
+            ndi::ReceiverItem::Video(frame) => Self::Video(VideoFrame::owned(frame)?),
+            ndi::ReceiverItem::Audio(frame) => Self::Audio(AudioFrame::owned(frame)?),
+            ndi::ReceiverItem::Metadata(frame) => Self::Metadata(MetadataFrame(frame)),
+            ndi::ReceiverItem::Event(value) => Self::Event(value.try_into()?),
+            _ => return Err(NdiError::new_err("unknown receiver item")),
+        })
+    }
 }
 
 /// Snapshot of native connections, cumulative media counts and current queues.
@@ -127,7 +146,17 @@ pub fn options(
 /// Capture owned media from a source. Omit the source to start disconnected.
 /// Timeouts are in seconds. Each ordinary timeout returns None.
 #[pyclass(frozen, module = "grafton_ndi")]
-pub struct Receiver(Handle<ndi::Receiver>);
+pub struct Receiver(pub Handle<ndi::asynchronous::tokio::AsyncReceiver>);
+
+impl Receiver {
+    fn call<T: Send>(
+        &self,
+        py: Python<'_>,
+        work: impl FnOnce(&ndi::Receiver) -> ndi::Result<T> + Send,
+    ) -> PyResult<T> {
+        self.0.call(py, |owner| work(owner.receiver()))
+    }
+}
 
 context_manager!(Receiver);
 
@@ -145,17 +174,19 @@ impl Receiver {
         runtime: Option<&Runtime>,
     ) -> PyResult<Self> {
         let settings = options(source, color_format, bandwidth, allow_video_fields, name);
-        with_runtime(py, runtime, move |ndi| ndi::Receiver::new(ndi, &settings))
-            .map(|rx| Self(Handle::new(rx)))
+        with_runtime(py, runtime, move |ndi| ndi::Receiver::new(ndi, &settings)).map(|rx| {
+            Self(Handle::new(ndi::asynchronous::tokio::AsyncReceiver::new(
+                rx,
+            )))
+        })
     }
 
     /// Wait once for any medium or coalesced receiver event.
     #[pyo3(signature = (timeout=1.0))]
-    fn capture_any(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Py<PyAny>>> {
+    fn capture_any(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Item>> {
         let wait = seconds(timeout)?;
-        self.0
-            .call(py, |rx| rx.capture_any(wait))?
-            .map(|value| item(py, value))
+        self.call(py, |rx| rx.capture_any(wait))?
+            .map(Item::try_from)
             .transpose()
     }
 
@@ -163,8 +194,7 @@ impl Receiver {
     #[pyo3(signature = (timeout=1.0))]
     fn capture_video(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<VideoFrame>> {
         let wait = seconds(timeout)?;
-        self.0
-            .call(py, |rx| rx.capture_video(wait))?
+        self.call(py, |rx| rx.capture_video(wait))?
             .map(VideoFrame::owned)
             .transpose()
     }
@@ -173,8 +203,7 @@ impl Receiver {
     #[pyo3(signature = (timeout=1.0))]
     fn capture_audio(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<AudioFrame>> {
         let wait = seconds(timeout)?;
-        self.0
-            .call(py, |rx| rx.capture_audio(wait))?
+        self.call(py, |rx| rx.capture_audio(wait))?
             .map(AudioFrame::owned)
             .transpose()
     }
@@ -184,18 +213,16 @@ impl Receiver {
     fn capture_metadata(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<MetadataFrame>> {
         let wait = seconds(timeout)?;
         Ok(self
-            .0
             .call(py, |rx| rx.capture_metadata(wait))?
             .map(MetadataFrame))
     }
 
     /// Consume an event. Competes with capture_any for coalesced notifications.
     #[pyo3(signature = (timeout=0.0))]
-    fn next_event(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Py<PyAny>>> {
+    fn next_event(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Event>> {
         let wait = seconds(timeout)?;
-        self.0
-            .call(py, |rx| rx.next_event(wait))?
-            .map(|value| event(py, value))
+        self.call(py, |rx| rx.next_event(wait))?
+            .map(Event::try_from)
             .transpose()
     }
 
@@ -207,30 +234,25 @@ impl Receiver {
         timeout: f64,
     ) -> PyResult<Option<SourceNameChange>> {
         let wait = seconds(timeout)?;
-        self.0
-            .call(py, |rx| rx.wait_for_source_name_change(wait))?
+        self.call(py, |rx| rx.wait_for_source_name_change(wait))?
             .map(SourceNameChange::try_from)
             .transpose()
     }
 
     /// Query current connections, totals and queue depth.
     fn connection_stats(&self, py: Python<'_>) -> PyResult<ConnectionStats> {
-        self.0
-            .call(py, ndi::Receiver::connection_stats)
+        self.call(py, ndi::Receiver::connection_stats)
             .map(Into::into)
     }
 
     /// Read the latest requested source, which can differ from the live peer.
     fn connection_target(&self, py: Python<'_>) -> PyResult<Option<Source>> {
-        Ok(self
-            .0
-            .call(py, |rx| Ok(rx.connection_target()))?
-            .map(Source))
+        Ok(self.call(py, |rx| Ok(rx.connection_target()))?.map(Source))
     }
 
     /// Request a new connection and remember this target.
     fn connect_to(&self, py: Python<'_>, source: Source) -> PyResult<()> {
-        self.0.call(py, |rx| {
+        self.call(py, |rx| {
             rx.connect_to(&source.0);
             Ok(())
         })
@@ -238,7 +260,7 @@ impl Receiver {
 
     /// Disconnect without forgetting the previous target.
     fn disconnect(&self, py: Python<'_>) -> PyResult<()> {
-        self.0.call(py, |rx| {
+        self.call(py, |rx| {
             rx.disconnect();
             Ok(())
         })
@@ -246,7 +268,7 @@ impl Receiver {
 
     /// Request another connection to the remembered target.
     fn reconnect(&self, py: Python<'_>) -> PyResult<()> {
-        self.0.call(py, |rx| {
+        self.call(py, |rx| {
             rx.reconnect();
             Ok(())
         })

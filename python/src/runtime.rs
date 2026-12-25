@@ -4,12 +4,12 @@ use crate::{
 };
 use grafton_ndi::{Ndi, RuntimeFeature, RuntimeOptions, SdkEdition};
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 /// Start NDI and inspect the selected runtime. The first successful selection
 /// pins its library for this process. Closing a Runtime leaves its children live.
 #[pyclass(frozen, module = "grafton_ndi")]
-pub struct Runtime(Handle<Ndi>);
+pub struct Runtime(Handle<Arc<Ndi>>);
 
 context_manager!(Runtime);
 
@@ -36,7 +36,7 @@ impl Runtime {
         let ndi = py
             .detach(move || Ndi::with_options(&options))
             .map_err(translate)?;
-        Ok(Self(Handle::new(ndi)))
+        Ok(Self(Handle::new(Arc::new(ndi))))
     }
 
     /// Four-component runtime version, or None for unknown version text.
@@ -97,7 +97,7 @@ pub fn with_runtime<T: Send>(
     work: impl FnOnce(&Ndi) -> grafton_ndi::Result<T> + Send,
 ) -> PyResult<T> {
     match runtime {
-        Some(runtime) => runtime.0.call(py, work),
+        Some(runtime) => runtime.0.call(py, |owner| work(owner)),
         None => py.detach(move || work(&Ndi::new()?)).map_err(translate),
     }
 }

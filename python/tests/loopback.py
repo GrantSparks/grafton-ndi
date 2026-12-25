@@ -1,5 +1,6 @@
 """Required SDK cases. Run inside ci/offline/linux.sh after the isolation check."""
 
+import asyncio
 import gc
 import os
 import platform
@@ -46,7 +47,7 @@ def picture(timecode: int) -> ndi.VideoFrame:
     )
 
 
-class Loopback(unittest.TestCase):
+class SenderFixture(unittest.TestCase):
     def setUp(self):
         self.assertEqual({name for _, name in socket.if_nameindex()}, {"lo"})
         self.assertEqual(os.environ["GRAFTON_NDI_REQUIRE_RUNTIME"], "1")
@@ -86,6 +87,8 @@ class Loopback(unittest.TestCase):
         self.assertGreater(self.sender.connection_count(), 0)
         return receiver
 
+
+class Loopback(SenderFixture):
     def check_video(self, frame):
         self.assertEqual((frame.width, frame.height), (16, 16))
         self.assertEqual(frame.frame_rate, Fraction(50))
@@ -162,6 +165,31 @@ class Loopback(unittest.TestCase):
 
     def test_video_only(self):
         self.exchange(mixed=False)
+
+    def test_cancel_and_reuse(self):
+        asyncio.run(self.cancel_and_reuse())
+
+    async def cancel_and_reuse(self):
+        async with ndi.AsyncFinder(extra_ips=["127.0.0.1"]) as finder:
+            found = await finder.find_source_by_name(self.source.name, timeout=10)
+            self.assertIsNotNone(found)
+        async with ndi.AsyncReceiver(self.source) as rx:
+            self.assertIsNotNone(
+                await asyncio.to_thread(self.sender.wait_for_connection, 10)
+            )
+            # No video has been submitted. Timeout cancels the long native
+            # wait, and the same receiver must handle subsequent live frames.
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await rx.capture_video(timeout=30)
+            video = picture(1234)
+            async with asyncio.timeout(3):
+                while True:
+                    await asyncio.to_thread(self.sender.send_video, video)
+                    frame = await rx.capture_video(0.1)
+                    if frame is not None:
+                        break
+        self.check_video(frame)
 
     def test_close_during_wait(self):
         rx = self.receiver()

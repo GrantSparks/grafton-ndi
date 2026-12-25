@@ -1,19 +1,19 @@
 use crate::error::{translate, ClosedError};
 use parking_lot::Mutex;
 use pyo3::prelude::*;
-use std::sync::Arc;
 
 /// Close withdraws the handle from new calls. Each admitted call owns a lease
 /// until it returns. Neither blocking native work nor destruction holds a lock
-/// or requires reattaching to Python.
-pub struct Handle<T>(Mutex<Option<Arc<T>>>);
+/// or requires reattaching to Python. Store a cheap cloneable owner, using
+/// the adapters' own Arc where available.
+pub struct Handle<T>(Mutex<Option<T>>);
 
-impl<T: Send + Sync> Handle<T> {
+impl<T: Send + Clone> Handle<T> {
     pub fn new(value: T) -> Self {
-        Self(Mutex::new(Some(Arc::new(value))))
+        Self(Mutex::new(Some(value)))
     }
 
-    pub fn open(&self) -> PyResult<Arc<T>> {
+    pub fn open(&self) -> PyResult<T> {
         self.0
             .lock()
             .clone()

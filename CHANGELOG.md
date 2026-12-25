@@ -23,6 +23,8 @@ API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/READM
 - `AudioFormat::buffer_len` checks planar audio dimensions and reports the
   required byte extent through the last active sample, including any gaps
   between channels.
+- Cloning an `AsyncSourceWatch` copies its last acknowledged generation.
+  The two cursors then advance independently on the same finder.
 
 ## [3.1.0] - 2026-12-18
 

@@ -237,10 +237,25 @@ impl<R: AsyncRuntime> AsyncFinder<R, SourceCache> {
 /// A failed or dropped operation leaves its generation unchanged. Reports
 /// published during a snapshot or an abandoned wait remain owed to the cursor.
 /// This also keeps the finder and its runtime alive until the cursor is dropped.
+///
+/// Cloning starts an independent cursor at the same observation, including
+/// any outstanding report. To acknowledge a report only after passing the
+/// result to another consumer, work on a clone and replace the original
+/// when delivery succeeds.
 pub struct AsyncSourceWatch<R: AsyncRuntime, D: SourceDiscovery = Finder> {
     inner: Arc<D>,
     cursor: SourceCursor,
     _runtime: PhantomData<R>,
+}
+
+impl<R: AsyncRuntime, D: SourceDiscovery> Clone for AsyncSourceWatch<R, D> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            cursor: SourceCursor::new(self.cursor.observed()),
+            _runtime: PhantomData,
+        }
+    }
 }
 
 impl<R: AsyncRuntime, D: SourceDiscovery> std::fmt::Debug for AsyncSourceWatch<R, D> {

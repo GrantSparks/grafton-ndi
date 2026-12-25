@@ -1,13 +1,10 @@
 """Compile the existing SDK stand-in once and run each case in a fresh process."""
 
-import gc
 import os
 import subprocess
 import sys
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -31,317 +28,6 @@ def runtime() -> ndi.Runtime:
     return ndi.Runtime(library_path=Path(os.environ["GRAFTON_TEST_RUNTIME"]))
 
 
-class Discovery(unittest.TestCase):
-    def test_selection_and_reinitialization(self):
-        self.assertEqual(log(), [])
-        with runtime() as first, runtime() as second:
-            self.assertEqual(first.edition, "standard")
-            self.assertEqual(first.version, "6.3.2.0")
-            self.assertEqual(second.raw_version, "NDI SDK TEST 6.3.2.0")
-            self.assertTrue(
-                first.library_path.samefile(os.environ["GRAFTON_TEST_RUNTIME"])
-            )
-            self.assertFalse(first.capabilities["planar 4:4:4 video"])
-            with self.assertRaises(ndi.CapabilityError):
-                first.require_feature("planar 4:4:4 video")
-            with self.assertRaises(ValueError):
-                first.require_feature("unknown")
-            with self.assertRaises(ndi.RuntimeConflictError):
-                ndi.Runtime(edition="advanced")
-            self.assertEqual(log(), ["initialize"])
-        self.assertEqual(log(), ["initialize", "destroy"])
-        with runtime():
-            self.assertEqual(log()[-1], "initialize")
-        self.assertEqual(log().count("destroy"), 2)
-
-    def test_initialization_failure(self):
-        os.environ["GRAFTON_FAKE_NDI_INITIALIZE"] = "fail"
-        os.environ["GRAFTON_FAKE_NDI_CPU"] = "unsupported"
-        with self.assertRaises(ndi.UnsupportedCpuError):
-            runtime()
-        del os.environ["GRAFTON_FAKE_NDI_CPU"]
-        with self.assertRaises(ndi.InitializationError):
-            runtime()
-        del os.environ["GRAFTON_FAKE_NDI_INITIALIZE"]
-        runtime().close()
-
-    def test_children_and_concurrent_close(self):
-        parent = runtime()
-        finder = ndi.Finder(runtime=parent)
-        parent.close()
-        parent.close()
-        with self.assertRaises(ndi.ClosedError):
-            ndi.Finder(runtime=parent)
-        Path("block").touch()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            snapshot = pool.submit(finder.current_sources)
-            try:
-                await_gate("entered")
-                # The other read's entire wait budget includes the snapshot lock.
-                busy = pool.submit(finder.find_sources, 0.03).result(timeout=2)
-                poll = finder.find_source_by_name("STUDIO (Camera)", 0)
-                finder.close()
-                finder.close()
-                before_release = log()
-            finally:
-                Path("release").touch()
-            (source,) = snapshot.result(timeout=2)
-        self.assertEqual(busy, [])
-        self.assertIsNone(poll)
-        self.assertNotIn("finder-destroy", before_release)
-        self.assertEqual(log()[-2:], ["finder-destroy", "destroy"])
-        self.assertEqual(source.address, "192.0.2.10:5962")
-        self.assertTrue(finder.closed)
-        with self.assertRaises(ndi.ClosedError):
-            finder.current_sources()
-        with self.assertRaises(ndi.ClosedError), finder:
-            pass
-
-    def test_discovery(self):
-        os.environ["GRAFTON_FAKE_FINDER_CASE"] = "selection"
-        settings = {
-            "show_local_sources": False,
-            "groups": ["Studio"],
-            "extra_ips": ["192.0.2.10", "192.0.2.20"],
-        }
-        with runtime() as parent, ndi.Finder(runtime=parent, **settings) as finder:
-            self.assertEqual(len(finder.find_sources(0)), 1)
-            self.assertIsNone(finder.find_source_by_name("studio (program)", 0))
-            match = finder.find_source_by_name("STUDIO (Program)", 0)
-            self.assertEqual(match.name, "STUDIO (Program)")
-            sources = ndi.find_sources(timeout=0.15, **settings)
-        programs = [s for s in sources if s.name == "STUDIO (Program)"]
-        self.assertEqual({s.port for s in programs}, {5961, 5962})
-        self.assertIn("STUDIO (Camera 2)", {s.name for s in sources})
-
-    def test_limits_and_invalid_options(self):
-        with runtime() as parent:
-            for groups in ([], ["bad,group"], ["bad\0group"]):
-                with self.assertRaises(ValueError):
-                    ndi.Finder(groups=groups, runtime=parent)
-            with ndi.Finder(runtime=parent) as finder:
-                for timeout in [-1.0, float("nan"), 1e10]:
-                    with self.assertRaises(ndi.InvalidTimeoutError):
-                        finder.find_sources(timeout)
-                for scenario in ("count", "bytes"):
-                    os.environ["GRAFTON_FAKE_FINDER_CASE"] = scenario
-                    with self.assertRaises(ndi.ResourceLimitError):
-                        finder.current_sources()
-                    with self.assertRaises(ndi.ResourceLimitError):
-                        finder.find_sources(0)
-                os.environ["GRAFTON_FAKE_FINDER_CASE"] = "retained-bytes"
-                with self.assertRaises(ndi.ResourceLimitError):
-                    finder.find_sources(5)
-
-    def test_process_exit(self):
-        # Let the interpreter dispose of live handles in whichever order it chooses.
-        global live_finder, live_parent
-        live_parent = runtime()
-        live_finder = ndi.Finder(runtime=live_parent)
-
-
-class Media(unittest.TestCase):
-    def test_mixed(self):
-        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = (
-            "mixed:video,planar,alpha,audio,metadata,status,source,unknown"
-        )
-        with runtime() as parent, ndi.Receiver(runtime=parent) as rx:
-            parent.close()
-            frame = rx.capture_any(0)
-            self.assertIsInstance(frame, ndi.VideoFrame)
-            self.assertEqual(frame.pixel_format, ndi.PixelFormat.BGRA)
-            self.assertEqual(
-                (frame.width, frame.height, frame.line_stride_bytes), (4, 2, 16)
-            )
-            self.assertEqual(frame.frame_rate, Fraction(30_000, 1001))
-            self.assertEqual(frame.scan, ndi.ScanType.FIELD1)
-            self.assertEqual(frame.picture_aspect_ratio, 1.25)
-            self.assertEqual(
-                (frame.timecode, frame.timestamp, frame.metadata),
-                (1234, 5678, "<video/>"),
-            )
-            self.assertEqual(log()[-1], "free-video")
-            pixels = memoryview(frame)
-            del frame
-            for fmt in (ndi.PixelFormat.I420, ndi.PixelFormat.UYVA):
-                image = rx.capture_any(0)
-                self.assertEqual(image.pixel_format, fmt)
-                self.assertEqual(
-                    b"".join(memoryview(p).tobytes() for p in image.planes),
-                    bytes([37]) * 24,
-                )
-            samples = rx.capture_any(0)
-            self.assertIsInstance(samples, ndi.AudioFrame)
-            self.assertEqual(
-                (samples.timecode, samples.timestamp, samples.metadata),
-                (2345, 6789, "<audio/>"),
-            )
-            self.assertEqual(samples.channel_stride_bytes, 8)
-            sound, channel = memoryview(samples), samples.channel(1)
-            del samples
-            text = rx.capture_any(0)
-            self.assertIsInstance(text, ndi.MetadataFrame)
-            self.assertEqual((text.text, text.timecode), ("<metadata/>", 3456))
-            self.assertIsInstance(rx.capture_any(0), ndi.StatusChanged)
-            self.assertIsInstance(rx.capture_any(0), ndi.SourceChanged)
-            self.assertEqual(rx.capture_any(0).code, 987)
-            self.assertIsNone(rx.capture_any(0))
-        gc.collect()
-        self.assertTrue(rx.closed)
-        self.assertEqual(log()[-2:], ["receiver-destroy", "destroy"])
-        self.assertEqual(log().count("free-video"), 3)
-        self.assertEqual(log().count("free-audio"), 1)
-        self.assertEqual(log().count("free-metadata"), 1)
-        calls = [line for line in log() if line.startswith("capture:")]
-        self.assertEqual(len(calls), 9)
-        self.assertTrue(all(line.endswith(":111:0") for line in calls))
-        self.assertEqual(pixels.tobytes(), bytes([37]) * 32)
-        self.assertEqual(sound.tolist(), [[0.25, 0.5], [-0.25, -0.5]])
-        self.assertEqual(channel.tolist(), [-0.25, -0.5])
-
-    def test_typed_and_mixed_events(self):
-        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = (
-            "mixed:status,source,video,audio,metadata,unknown"
-        )
-        with runtime() as parent, ndi.Receiver(runtime=parent) as rx:
-            self.assertIsNone(rx.capture_audio(0))
-            before = log()
-            self.assertEqual(rx.capture_any(0).connections, 0)
-            self.assertEqual(log(), before)
-            self.assertIsNone(rx.capture_video(0))
-            self.assertIsInstance(rx.capture_video(0), ndi.VideoFrame)
-            self.assertIsInstance(rx.next_event(), ndi.SourceChanged)
-            self.assertIsInstance(rx.capture_audio(0), ndi.AudioFrame)
-            self.assertIsInstance(rx.capture_metadata(0), ndi.MetadataFrame)
-            self.assertEqual(rx.next_event().code, 987)
-            self.assertIsNone(rx.next_event())
-            self.assertEqual(
-                [s for s in log() if s.startswith("capture:")],
-                [
-                    "capture:status:010:0",
-                    "capture:source:100:0",
-                    "capture:video:100:0",
-                    "capture:audio:010:0",
-                    "capture:metadata:001:0",
-                    "capture:unknown:000:0",
-                    "capture:none:000:0",
-                ],
-            )
-            with self.assertRaises(ndi.InvalidTimeoutError):
-                rx.capture_any(float("inf"))
-
-    def test_controls(self):
-        target = ndi.Source("Requested")
-        with (
-            runtime() as parent,
-            ndi.Receiver(
-                runtime=parent,
-                color_format=ndi.ColorFormat.BGRX_BGRA,
-                allow_video_fields=False,
-                bandwidth=ndi.Bandwidth.HIGHEST,
-            ) as rx,
-        ):
-            self.assertIsNone(rx.connection_target())
-            rx.connect_to(target)
-            rx.disconnect()
-            rx.reconnect()
-            self.assertEqual(rx.connection_target(), target)
-            self.assertEqual(rx.connection_stats().connections, 0)
-            os.environ["GRAFTON_FAKE_SOURCE_NAME_SCRIPT"] = "1:Actual"
-            self.assertEqual(rx.wait_for_source_name_change().name, "Actual")
-            self.assertIsNone(rx.wait_for_source_name_change())
-            os.environ["GRAFTON_FAKE_SOURCE_NAME_SCRIPT"] = "2:disconnected"
-            self.assertIsNone(rx.wait_for_source_name_change().name)
-            self.assertEqual(log().count("receiver-connect:Requested"), 2)
-
-    def test_invalid_media_and_metadata(self):
-        with (
-            runtime() as parent,
-            ndi.Receiver(runtime=parent) as rx,
-            ndi.Sender("Test", runtime=parent) as tx,
-        ):
-            for kind, send in (("video", tx.send_video), ("audio", tx.send_audio)):
-                os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = (
-                    f"{kind}:{kind}-invalid-metadata,{kind}-unterminated-metadata"
-                )
-                for status in (
-                    ndi.MetadataStatus.NOT_UTF8,
-                    ndi.MetadataStatus.UNTERMINATED,
-                ):
-                    frame = rx.capture_any(0)
-                    self.assertEqual(frame.metadata_status, status)
-                    self.assertIsNone(frame.metadata)
-                    with self.assertRaises(ValueError):
-                        send(frame)
-            self.assertNotIn("sender-send", log())
-            self.assertNotIn("sender-audio", log())
-            os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = (
-                "bad:bad-video,bad-audio,bad-metadata,error"
-            )
-            for kind in ("video", "audio", "metadata"):
-                with (
-                    self.subTest(kind=kind),
-                    self.assertRaises(ndi.MalformedMediaError),
-                ):
-                    rx.capture_any(0)
-                self.assertEqual(log()[-1], "free-" + kind)
-            with self.assertRaises(ndi.ConnectionLostError):
-                rx.capture_any(0)
-
-    def test_close_wait(self):
-        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "wait:hold"
-        os.environ["GRAFTON_FAKE_CAPTURE_GATE"] = os.getcwd()
-        with runtime() as parent, ThreadPoolExecutor(max_workers=1) as pool:
-            rx = ndi.Receiver(runtime=parent)
-            task = pool.submit(rx.capture_any, 0)
-            try:
-                await_gate("entered")
-                rx.close()
-                before_release = log()
-            finally:
-                Path("release").touch()
-            self.assertIsNone(task.result(timeout=2))
-            self.assertNotIn("receiver-destroy", before_release)
-            self.assertEqual(log().count("receiver-destroy"), 1)
-            with self.assertRaises(ndi.ClosedError):
-                rx.capture_video(0)
-
-    def test_forward_and_close_during_send(self):
-        from test_buffers import export
-
-        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "forward:audio,metadata,video"
-        os.environ["GRAFTON_FAKE_SEND_GATE"] = os.getcwd()
-        with runtime() as parent, ThreadPoolExecutor(max_workers=1) as pool:
-            with ndi.Receiver(runtime=parent) as rx:
-                samples = rx.capture_audio(0)
-                text = rx.capture_metadata(0)
-                frame = rx.capture_video(0)
-            tx = ndi.Sender("Forward", clock_video=True, runtime=parent)
-            self.assertIsNone(tx.wait_for_connection(0))
-            tx.send_audio(samples)
-            tx.send_metadata(text)
-            self.assertIn("sender-audio", log())
-            with export(frame) as raw:
-                pointer = raw.buf
-            task = pool.submit(tx.send_video, frame)
-            del frame
-            try:
-                await_gate("entered")
-                tx.close()
-                tx.close()
-                gc.collect()
-                before_release = log()
-            finally:
-                Path("release").touch()
-            task.result(timeout=2)
-            self.assertNotIn("sender-destroy", before_release)
-            self.assertIn(f"sender-data:{pointer}", before_release)
-            self.assertIn("sender-pixel:37", log())
-            self.assertEqual(log().count("sender-destroy"), 1)
-            with self.assertRaises(ndi.ClosedError):
-                tx.send_metadata(text)
-
-
 def run_isolated() -> None:
     root = Path(__file__).resolve().parents[2]
     with TemporaryDirectory() as directory:
@@ -363,6 +49,8 @@ def run_isolated() -> None:
                 "fake_blocking_connect",
                 "--cfg",
                 "fake_source_name",
+                "--cfg",
+                "fake_changes",
                 "tests/support/fake_runtime.rs",
                 "-o",
                 library,
@@ -370,40 +58,40 @@ def run_isolated() -> None:
             cwd=root,
             check=True,
         )
-        for suite in unittest.defaultTestLoader.loadTestsFromModule(
-            sys.modules[__name__]
-        ):
-            for case in suite:
-                path = Path(directory) / case.id()
-                path.mkdir()
-                env = dict(
-                    os.environ,
-                    GRAFTON_TEST_RUNTIME=str(library),
-                    GRAFTON_FAKE_NDI_LOG=str(path / "calls.log"),
-                    GRAFTON_FAKE_FINDER_CASE="deadline",
-                    GRAFTON_FAKE_FINDER_GATE=str(path),
-                )
-                subprocess.run(
-                    [
-                        sys.executable,
-                        "-I",
-                        "-m",
-                        "unittest",
-                        "discover",
-                        "-v",
-                        "-s",
-                        str(Path(__file__).resolve().parent),
-                        "-p",
-                        "scripted.py",
-                        "-k",
-                        case.id().removeprefix("__main__."),
-                    ],
-                    env=env,
-                    cwd=path,
-                    timeout=30,
-                    check=True,
-                )
+        loader = unittest.defaultTestLoader
+        tests = loader.discover(str(root / "python" / "tests"), "scripted_*.py")
+        if loader.errors or not tests.countTestCases():
+            raise RuntimeError(f"scripted test discovery failed {loader.errors}")
+        for module in tests:
+            for suite in module:
+                for case in suite:
+                    path = Path(directory) / case.id()
+                    path.mkdir()
+                    env = dict(
+                        os.environ,
+                        GRAFTON_TEST_RUNTIME=str(library),
+                        GRAFTON_FAKE_NDI_LOG=str(path / "calls.log"),
+                        GRAFTON_FAKE_FINDER_CASE="deadline",
+                        GRAFTON_FAKE_FINDER_GATE=str(path),
+                        GRAFTON_FAKE_CAPTURE_GATE=str(path),
+                        GRAFTON_FAKE_CONNECT_GATE=str(path),
+                        TOKIO_WORKER_THREADS="2",
+                    )
+                    if case.id().endswith(".test_queued"):
+                        env["GRAFTON_NDI_ASYNC_WORKERS"] = "1"
+                    subprocess.run(
+                        [sys.executable, "-I", __file__, "-v", case.id()],
+                        env=env,
+                        cwd=path,
+                        timeout=30,
+                        check=True,
+                    )
 
 
 if __name__ == "__main__":
-    run_isolated()
+    if len(sys.argv) == 1:
+        run_isolated()
+    else:
+        # Import just the test modules. Never add the checkout package to sys.path.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        unittest.main(module=None)

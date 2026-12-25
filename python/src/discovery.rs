@@ -75,7 +75,7 @@ pub fn sources(values: Vec<ndi::Source>) -> Vec<Source> {
 
 /// Discover sources. Omit groups or extra_ips to inherit the runtime's settings.
 #[pyclass(frozen, module = "grafton_ndi")]
-pub struct Finder(Handle<ndi::Finder>);
+pub struct Finder(pub Handle<ndi::asynchronous::tokio::AsyncFinder>);
 
 context_manager!(Finder);
 
@@ -92,12 +92,16 @@ impl Finder {
     ) -> PyResult<Self> {
         let settings = options(show_local_sources, groups, extra_ips);
         let finder = with_runtime(py, runtime, move |ndi| ndi::Finder::new(ndi, &settings))?;
-        Ok(Self(Handle::new(finder)))
+        Ok(Self(Handle::new(
+            ndi::asynchronous::tokio::AsyncFinder::new(finder),
+        )))
     }
 
     /// Copy the current snapshot, serializing with other native snapshot reads.
     fn current_sources(&self, py: Python<'_>) -> PyResult<Vec<Source>> {
-        self.0.call(py, ndi::Finder::current_sources).map(sources)
+        self.0
+            .call(py, |owner| owner.finder().current_sources())
+            .map(sources)
     }
 
     /// Collect distinct descriptors over the full window in seconds. Zero polls once.
@@ -105,7 +109,7 @@ impl Finder {
     fn find_sources(&self, py: Python<'_>, timeout: f64) -> PyResult<Vec<Source>> {
         let wait = seconds(timeout)?;
         self.0
-            .call(py, |finder| finder.find_sources(wait))
+            .call(py, |owner| owner.finder().find_sources(wait))
             .map(sources)
     }
 
@@ -119,7 +123,7 @@ impl Finder {
     ) -> PyResult<Option<Source>> {
         let wait = seconds(timeout)?;
         self.0
-            .call(py, |finder| finder.find_source_by_name(&name, wait))
+            .call(py, |owner| owner.finder().find_source_by_name(&name, wait))
             .map(|value| value.map(Source))
     }
 }

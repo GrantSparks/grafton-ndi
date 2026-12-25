@@ -7,6 +7,7 @@ use crate::{
 };
 use grafton_ndi as ndi;
 use pyo3::{exceptions::PyValueError, prelude::*};
+use std::sync::Arc;
 
 fn validate_attached(status: ndi::FrameMetadataStatus) -> PyResult<()> {
     match status {
@@ -20,7 +21,7 @@ fn validate_attached(status: ndi::FrameMetadataStatus) -> PyResult<()> {
 /// Synchronously submit immutable frames. A clocked send can block.
 /// Returning from a send does not acknowledge delivery to a remote receiver.
 #[pyclass(frozen, module = "grafton_ndi")]
-pub struct Sender(Handle<ndi::Sender>);
+pub struct Sender(Handle<Arc<ndi::Sender>>);
 
 context_manager!(Sender);
 
@@ -43,18 +44,18 @@ impl Sender {
             settings = settings.groups(groups);
         }
         with_runtime(py, runtime, move |ndi| ndi::Sender::new(ndi, &settings))
-            .map(|sender| Self(Handle::new(sender)))
+            .map(|sender| Self(Handle::new(Arc::new(sender))))
     }
 
     /// Query this sender's advertised identity. Its address may be absent.
     #[getter]
     fn source(&self, py: Python<'_>) -> PyResult<Source> {
-        self.0.call(py, ndi::Sender::source).map(Source)
+        self.0.call(py, |sender| sender.source()).map(Source)
     }
 
     /// Number of receivers currently connected.
     fn connection_count(&self, py: Python<'_>) -> PyResult<u32> {
-        self.0.call(py, ndi::Sender::connection_count)
+        self.0.call(py, |sender| sender.connection_count())
     }
 
     /// Return a positive count after connection, or None on timeout.

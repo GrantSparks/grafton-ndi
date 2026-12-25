@@ -1,7 +1,6 @@
 """Discover, receive and send NDI media. Importing this module loads no NDI runtime."""
 
-from typing import TypeAlias
-
+from ._async import AsyncFinder, AsyncReceiver, AsyncSourceWatch
 from ._native import (
     AudioFrame,
     Bandwidth,
@@ -39,11 +38,12 @@ from ._native import (
     __version__,
     find_sources,
 )
-
-ReceiverEvent: TypeAlias = StatusChanged | SourceChanged | UnknownEvent
-ReceiverItem: TypeAlias = VideoFrame | AudioFrame | MetadataFrame | ReceiverEvent
+from ._types import ReceiverEvent, ReceiverItem
 
 __all__ = [
+    "AsyncFinder",
+    "AsyncReceiver",
+    "AsyncSourceWatch",
     "AudioFrame",
     "Bandwidth",
     "CapabilityError",

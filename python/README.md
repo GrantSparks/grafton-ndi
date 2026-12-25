@@ -92,6 +92,7 @@ keeps a frame after its receiver closes and also shows a mixed reader.
 ```python
 import grafton_ndi as ndi
 
+
 def snapshot(source: ndi.Source) -> memoryview | None:
     with ndi.Receiver(source, color_format=ndi.ColorFormat.BGRX_BGRA) as rx:
         frame = rx.capture_video(timeout=1.0)
@@ -206,12 +207,16 @@ import grafton_ndi as ndi
 
 video = ndi.VideoFrame.from_buffer(
     bytes([80, 80, 80, 255]) * 640 * 360,
-    width=640, height=360, pixel_format=ndi.PixelFormat.BGRA,
+    width=640,
+    height=360,
+    pixel_format=ndi.PixelFormat.BGRA,
     frame_rate=Fraction(30000, 1001),
 )
 audio = ndi.AudioFrame.from_buffer(
     array("f", [0.25] * 960 + [-0.25] * 960),
-    sample_rate=48000, channels=2, samples_per_channel=960,
+    sample_rate=48000,
+    channels=2,
+    samples_per_channel=960,
 )
 with ndi.Sender("Example", clock_video=True, clock_audio=False) as tx:
     print(tx.source.name)
@@ -249,6 +254,65 @@ Rust. Audio and metadata can proceed independently. Calls admitted before
 `close()` may finish. Subsequent use raises `ClosedError`. Returning from a send
 means local submission only. Even a positive `connection_count()` cannot
 confirm delivery to a particular receiver.
+
+## Async discovery and capture
+
+Use an existing asyncio event loop with `async with` or `await handle.open()`
+and `await handle.aclose()`. Opening constructs the native handle off the
+event loop. Use each open async object from one loop. The
+[async example](https://github.com/GrantSparks/grafton-ndi/blob/main/python/examples/async_receive.py)
+combines an outer task deadline with an individual capture budget.
+
+```python
+import asyncio
+import grafton_ndi as ndi
+
+
+async def snapshot(source: ndi.Source) -> ndi.VideoFrame | None:
+    async with ndi.AsyncReceiver(source) as rx:
+        async with asyncio.timeout(2.0):
+            return await rx.capture_video(timeout=1.5)
+```
+
+The async finder has `current_sources`, `find_sources` and
+`find_source_by_name` with the synchronous discovery semantics. Each call to
+`watch()` creates an independent cursor. Keep one cursor per consumer and
+await its operations one at a time. A cancelled or failed operation leaves
+the cursor unchanged. A watch keeps its finder alive after the finder closes.
+
+```python
+async def follow() -> None:
+    async with ndi.AsyncFinder() as finder, finder.watch() as changes:
+        print(await changes.current_sources())
+        while await changes.wait_for_change(timeout=10):
+            print(await changes.current_sources())
+```
+
+`AsyncReceiver` uses the same owned frames, typed events and errors as
+`Receiver`. Await the corresponding capture, control and diagnostic methods.
+`async for item in rx` starts one `capture_any` per pull, using a one-second
+timeout. `rx.items(timeout=0.25)` adjusts that interval. Both yield `None`
+when the wait expires and finish on close. Breaking out leaves the receiver
+available for another operation. There is no background reader or Python
+frame queue. Slow consumers can still encounter native buffering and drops.
+
+- Waits start on first poll and take finite seconds, including time queued
+  for a blocking worker. A normal capture timeout returns `None`.
+  `wait_for_change` returns `False` on timeout. An external task cancellation
+  propagates `asyncio.CancelledError`.
+- Cancelling an await drops its Rust future. A worker that sees cancellation
+  before starting skips the operation. An in-progress attempt may consume a
+  frame or event and finish a copy. SDK wait requests are sliced to at most
+  100 ms. Native latency, scheduling, copying and destruction can take longer.
+- `aclose()` interrupts pending waits with `ClosedError` and prevents new
+  operations on that object. It can return before the last native attempt
+  finishes. An already started connection request can take effect even after
+  cancellation or close. The worker retains its native handle until safe
+  release. Async capture is independent of sender clocking and queued sends.
+- The extension uses a shared Tokio runtime with its default blocking pool.
+  Applications with a thread budget can set `GRAFTON_NDI_ASYNC_WORKERS` to
+  a positive integer up to 65535 before import. Leave room for concurrent
+  native calls and result delivery.
 
 ## License
 

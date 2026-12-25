@@ -3,6 +3,7 @@
 
 use pyo3::prelude::*;
 
+mod asynchronous;
 mod buffer;
 mod discovery;
 mod error;
@@ -18,6 +19,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("__rust_version__", grafton_ndi::CRATE_VERSION)?;
     error::register(module)?;
+    asynchronous::register(module)?;
     formats::register(module)?;
     receiver::register(module)?;
     module.add_class::<sender::Sender>()?;

@@ -421,6 +421,10 @@ async fn async_discovery<R: grafton_ndi::asynchronous::AsyncRuntime>(
     publish();
     wait_for_entries("finder-wait-end", before + 1);
     drop(abandoned);
+    // A cloned cursor inherits an outstanding report, then advances independently.
+    let mut copy = watch.clone();
+    assert!(copy.wait_for_change(Duration::ZERO).await.unwrap());
+    assert!(!copy.wait_for_change(Duration::ZERO).await.unwrap());
     assert!(watch.wait_for_change(Duration::ZERO).await.unwrap());
     assert_eq!(watch.current_sources().await.unwrap().len(), 2);
     assert!(!watch.wait_for_change(Duration::ZERO).await.unwrap());

@@ -6,9 +6,10 @@
 //! `a_native_wait_consumes_the_report_it_returns` in
 //! `tests/change_notifications.rs`.
 use super::*;
+#[cfg(fake_advanced)]
+use std::{collections::HashMap, sync::{atomic::{AtomicBool, Ordering}, Arc}};
 use std::{
-    collections::HashMap,
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex},
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -61,12 +62,15 @@ pub extern "C" fn GRAFTON_fake_source_change() {
     sources().publish();
 }
 
+#[cfg(fake_advanced)]
 type Selectors = HashMap<usize, Arc<NativeChanges>>;
+#[cfg(fake_advanced)]
 fn selectors() -> &'static Mutex<Selectors> {
     static SELECTORS: OnceLock<Mutex<Selectors>> = OnceLock::new();
     SELECTORS.get_or_init(Mutex::default)
 }
 
+#[cfg(fake_advanced)]
 static KEYFRAME_REQUIRED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(fake_advanced)]
