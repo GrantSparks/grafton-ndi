@@ -1,6 +1,6 @@
 use crate::{
     error::{seconds, translate},
-    handle::{context_manager, Handle},
+    handle::{context_manager, deliver, interruptible, Handle},
     runtime::{with_runtime, Runtime},
 };
 use grafton_ndi as ndi;
@@ -100,7 +100,7 @@ impl Finder {
     /// Copy the current snapshot, serializing with other native snapshot reads.
     fn current_sources(&self, py: Python<'_>) -> PyResult<Vec<Source>> {
         self.0
-            .call(py, |owner| owner.finder().current_sources())
+            .wait(py, |owner| interruptible(owner.finder()).current_sources())
             .map(sources)
     }
 
@@ -109,7 +109,7 @@ impl Finder {
     fn find_sources(&self, py: Python<'_>, timeout: f64) -> PyResult<Vec<Source>> {
         let wait = seconds(timeout)?;
         self.0
-            .call(py, |owner| owner.finder().find_sources(wait))
+            .wait(py, |owner| interruptible(owner.finder()).find_sources(wait))
             .map(sources)
     }
 
@@ -123,7 +123,9 @@ impl Finder {
     ) -> PyResult<Option<Source>> {
         let wait = seconds(timeout)?;
         self.0
-            .call(py, |owner| owner.finder().find_source_by_name(&name, wait))
+            .wait(py, |owner| {
+                interruptible(owner.finder()).find_source_by_name(&name, wait)
+            })
             .map(|value| value.map(Source))
     }
 }
@@ -142,7 +144,8 @@ pub fn find_sources(
     let wait = seconds(timeout)?;
     let settings = options(show_local_sources, groups, extra_ips);
     with_runtime(py, runtime, move |ndi| {
-        ndi::Finder::new(ndi, &settings)?.find_sources(wait)
+        interruptible(&ndi::Finder::new(ndi, &settings)?).find_sources(wait)
     })
+    .and_then(deliver)
     .map(sources)
 }

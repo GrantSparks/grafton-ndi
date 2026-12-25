@@ -5,6 +5,7 @@ import ctypes
 import gc
 import os
 import unittest
+import weakref
 from pathlib import Path
 
 import grafton_ndi as ndi
@@ -17,6 +18,12 @@ async def observed(event: str, count: int = 1) -> None:
             await asyncio.sleep(0.001)
 
 
+def publish():
+    change = ctypes.CDLL(os.environ["GRAFTON_TEST_RUNTIME"]).GRAFTON_fake_source_change
+    change.argtypes, change.restype = [], None
+    change()
+
+
 def captures():
     return [line for line in log() if line.startswith("capture:")]
 
@@ -24,6 +31,130 @@ def captures():
 class Async(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.runtime = self.enterContext(runtime())
+
+    async def test_foreign_loop_cannot_close(self):
+        async with ndi.AsyncReceiver(runtime=self.runtime) as rx:
+            with self.assertRaisesRegex(RuntimeError, "event loop"):
+                await asyncio.to_thread(lambda: asyncio.run(rx.aclose()))
+            self.assertFalse(rx.closed)
+            self.assertEqual((await rx.connection_stats()).connections, 0)
+        self.assertEqual(log().count("receiver-destroy"), 1)
+
+    async def test_foreign_loop_during_capture(self):
+        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "affinity:hold,video,video"
+        asyncio.get_running_loop().set_debug(True)
+        async with ndi.AsyncReceiver(runtime=self.runtime) as rx:
+
+            async def misuse():
+                for operation in (
+                    rx.open,
+                    rx.__aenter__,
+                    lambda: rx.__aexit__(None, None, None),
+                    rx.connection_stats,
+                    rx.connection_target,
+                    lambda: rx.capture_video(0),
+                    lambda: anext(rx.items(0)),
+                    rx.next_event,
+                    rx.wait_for_source_name_change,
+                    lambda: rx.connect_to(ndi.Source("other")),
+                    rx.disconnect,
+                    rx.reconnect,
+                    rx.aclose,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "different event loop"):
+                        await operation()
+
+            task = asyncio.create_task(rx.capture_any(15))
+            try:
+                await asyncio.to_thread(await_gate, "entered")
+                before = log()
+                await asyncio.to_thread(lambda: asyncio.run(misuse()))
+                after = log()
+            finally:
+                Path("release").touch()
+            done, _ = await asyncio.wait({task}, timeout=5)
+            self.assertIn(task, done)
+            self.assertEqual(after, before)
+            self.assertFalse(rx.closed)
+            self.assertIsInstance(task.result(), ndi.VideoFrame)
+            self.assertIsInstance(await rx.capture_video(0), ndi.VideoFrame)
+            self.assertIs(await rx.open(), rx)
+        await observed("receiver-destroy")
+        self.assertEqual(log().count("receiver-destroy"), 1)
+        self.assertEqual(log().count("free-video"), 2)
+
+    async def test_foreign_loop_finder_and_watch(self):
+        os.environ["GRAFTON_FAKE_FINDER_CASE"] = "broadcast"
+        async with ndi.AsyncFinder(runtime=self.runtime) as finder:
+            watch = finder.watch()
+
+            async def misuse_finder():
+                with self.assertRaisesRegex(RuntimeError, "different event loop"):
+                    finder.watch()
+                for operation in (
+                    finder.open,
+                    finder.current_sources,
+                    lambda: finder.find_sources(0),
+                    lambda: finder.find_source_by_name("other", 0),
+                    finder.aclose,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "different event loop"):
+                        await operation()
+
+            before = log()
+            await asyncio.to_thread(lambda: asyncio.run(misuse_finder()))
+            self.assertEqual(log(), before)
+            self.assertEqual(len(await finder.current_sources()), 1)
+
+        async with watch:
+
+            async def misuse_watch():
+                for operation in (
+                    watch.open,
+                    watch.current_sources,
+                    lambda: watch.wait_for_change(0),
+                    watch.aclose,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "different event loop"):
+                        await operation()
+
+            pending = asyncio.create_task(watch.wait_for_change(15))
+            try:
+                await observed("finder-wait-begin")
+                before = log()
+                await asyncio.to_thread(lambda: asyncio.run(misuse_watch()))
+                after = log()
+            finally:
+                publish()
+            self.assertEqual(after, before)
+            self.assertTrue(await asyncio.wait_for(pending, 5))
+            self.assertEqual(len(await watch.current_sources()), 2)
+        await observed("finder-destroy")
+        self.assertEqual(log().count("finder-destroy"), 1)
+
+    async def test_empty_target_is_not_a_disconnect(self):
+        target = ndi.Source("Program")
+        address = ndi.Source("", "opaque://studio")
+        async with ndi.AsyncReceiver(target, runtime=self.runtime) as rx:
+            for empty in (ndi.Source(""), ndi.Source("", "")):
+                before = log()
+                with self.assertRaisesRegex(ValueError, "disconnect"):
+                    await rx.connect_to(empty)
+                with self.assertRaisesRegex(ValueError, "None"):
+                    await ndi.AsyncReceiver(empty, runtime=self.runtime).open()
+                self.assertEqual(log(), before)
+                self.assertEqual(await rx.connection_target(), target)
+            await rx.disconnect()
+            self.assertEqual(log()[-1], "receiver-connect:<disconnected>")
+            await rx.reconnect()
+            self.assertEqual(log()[-1], "receiver-connect:Program")
+            await rx.connect_to(address)
+            self.assertEqual(log()[-1], "receiver-connect:")
+            self.assertEqual(await rx.connection_target(), address)
+            async with ndi.AsyncReceiver(None, runtime=self.runtime) as idle:
+                self.assertIsNone(await idle.connection_target())
+        with self.assertRaises(ndi.ClosedError):
+            await rx.connect_to(ndi.Source(""))
 
     async def test_queued(self):
         # One Tokio blocking worker. A native call owns it until release.
@@ -115,10 +246,6 @@ class Async(unittest.IsolatedAsyncioTestCase):
 
     async def test_watch_delivery(self):
         os.environ["GRAFTON_FAKE_FINDER_CASE"] = "broadcast"
-        publish = ctypes.CDLL(
-            os.environ["GRAFTON_TEST_RUNTIME"]
-        ).GRAFTON_fake_source_change
-        publish.argtypes, publish.restype = [], None
         async with ndi.AsyncFinder(runtime=self.runtime) as finder:
             self.assertEqual(len(await finder.find_sources(0)), 1)
             self.assertEqual(len(await finder.current_sources()), 1)
@@ -241,6 +368,19 @@ class Async(unittest.IsolatedAsyncioTestCase):
 
 
 class RepeatedLoops(unittest.TestCase):
+    def test_plan_outside_loop_and_release_on_close(self):
+        async def use(plan):
+            async with plan as receiver:
+                self.assertEqual((await receiver.connection_stats()).connections, 0)
+                return weakref.ref(asyncio.get_running_loop())
+
+        with runtime() as rt:
+            plan = ndi.AsyncReceiver(runtime=rt)
+            loop = asyncio.run(use(plan))
+            gc.collect()
+            self.assertTrue(plan.closed)
+            self.assertIsNone(loop())
+
     def test_reused_runtime(self):
         async def read():
             async with ndi.AsyncReceiver() as rx:

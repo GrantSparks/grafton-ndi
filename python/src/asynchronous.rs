@@ -126,8 +126,9 @@ receiver_waits! {
 impl Receiver {
     fn _connect_to<'py>(&self, py: Python<'py>, source: Source) -> PyResult<Bound<'py, PyAny>> {
         let receiver = self.0.open()?;
+        let source = source.into_target()?;
         future_into_py(py, async move {
-            receiver.connect_to(&source.0).await.map_err(translate)
+            receiver.connect_to(&source).await.map_err(translate)
         })
     }
 

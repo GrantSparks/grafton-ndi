@@ -1,7 +1,7 @@
 use crate::{
     discovery::Source,
     error::seconds,
-    handle::{context_manager, Handle},
+    handle::{context_manager, interruptible, Handle},
     media::{AudioFrame, MetadataFrame, VideoFrame},
     runtime::{with_runtime, Runtime},
 };
@@ -64,7 +64,9 @@ impl Sender {
         let wait = seconds(timeout)?;
         Ok(self
             .0
-            .call(py, |sender| sender.wait_for_connection(wait))?
+            .wait(py, |sender| {
+                interruptible(sender.as_ref()).wait_for_connection(wait)
+            })?
             .map(u32::from))
     }
 

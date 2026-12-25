@@ -3,6 +3,14 @@
 Discover NDI sources, capture media and publish streams with the Rust
 [grafton-ndi](https://github.com/GrantSparks/grafton-ndi) library.
 
+## Changes in Python 0.2.0
+
+The Python package is versioned independently of the Rust library.
+When migrating from 0.1.0, keep every open async handle on its original
+event loop. Replace an empty receiver target with `None` at construction
+or an explicit `disconnect()` on a live receiver. Synchronous waits now
+let main-thread signal handlers run between bounded attempts.
+
 ## Install
 
 Use a binary wheel for standard, GIL-enabled CPython 3.11 through 3.15.
@@ -17,7 +25,7 @@ in the installed-wheel step. The current distribution uses CI artifacts,
 with no PyPI upload.
 
 ```sh
-python -m pip install --only-binary=:all: /path/to/grafton_ndi-0.1.0-cp311-abi3-PLATFORM.whl
+python -m pip install --only-binary=:all: /path/to/grafton_ndi-0.2.0-cp311-abi3-PLATFORM.whl
 ```
 
 Substitute the actual wheel path. A source checkout can build a wheel with
@@ -90,6 +98,14 @@ independently. Use `with` or repeated-safe `close()` for deterministic release.
 Synchronous calls release the GIL for native work. Close rejects new calls
 with `ClosedError` and lets admitted calls finish before freeing the handle.
 
+On the main thread, discovery, capture, event, source-name and sender
+connection waits check Python signals between attempts. Each interruptible
+SDK wait requests at most 100 ms. A handler that raises (including Ctrl+C
+with the default handler) stops further attempts and propagates its exception.
+A returning handler shares the remaining deadline. A native call or copy
+already in progress may finish and consume a frame. Async task cancellation
+has separate [delivery rules](#async-discovery-and-capture).
+
 ## Capture media
 
 The [receive example](https://github.com/GrantSparks/grafton-ndi/blob/main/python/examples/receive.py)
@@ -108,7 +124,13 @@ def snapshot(source: ndi.Source) -> memoryview | None:
     return memoryview(frame)
 ```
 
-`Receiver` starts disconnected when called without a source. It defaults to
+`Receiver` and `AsyncReceiver` start disconnected when the source is omitted
+or `None`. Supplying a descriptor with both name and address empty raises
+`ValueError` on open or `connect_to`, leaving any current target intact.
+An empty name with a nonempty address is valid. The Rust API continues to
+accept an empty descriptor as a disconnect request.
+
+`Receiver` defaults to
 `ColorFormat.BGRX_BGRA`, `Bandwidth.HIGHEST` and `allow_video_fields=True`.
 The actual pixel format and scan mode belong to each delivered frame.
 `capture_video`, `capture_audio` and `capture_metadata` select one medium.
@@ -265,7 +287,12 @@ confirm delivery to a particular receiver.
 
 Use an existing asyncio event loop with `async with` or `await handle.open()`
 and `await handle.aclose()`. Opening constructs the native handle off the
-event loop. Use each open async object from one loop. The
+event loop. You can construct the plan outside a loop. Opening binds it
+to the running loop. Using it on a different loop, including for repeated
+`open()`, iteration, control, diagnostics or `aclose()`, raises `RuntimeError`
+before submitting work or changing state. Close it on the original loop
+before that loop stops. A watch stays bound to its finder's loop even
+after the finder closes. The
 [async example](https://github.com/GrantSparks/grafton-ndi/blob/main/python/examples/async_receive.py)
 combines an outer task deadline with an individual capture budget.
 

@@ -5,17 +5,19 @@ import subprocess
 import sys
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import grafton_ndi as ndi
 
 
-def await_gate(file: str) -> None:
+def await_gate(gate: str | Callable[[], bool]) -> None:
+    ready = Path(gate).exists if isinstance(gate, str) else gate
     deadline = time.monotonic() + 5
-    while not Path(file).exists():
+    while not ready():
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"native call did not reach {file}")
+            raise TimeoutError(f"native call did not reach {gate}")
         time.sleep(0.001)
 
 

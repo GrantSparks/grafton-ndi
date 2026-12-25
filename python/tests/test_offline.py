@@ -1,5 +1,6 @@
 """Run against the installed wheel without NumPy or NDI."""
 
+import asyncio
 import sys
 import unittest
 from importlib.metadata import version
@@ -52,6 +53,16 @@ class Offline(unittest.TestCase):
                 self.assertRaises(ndi.InvalidTimeoutError),
             ):
                 ndi.find_sources(timeout=timeout)
+
+    def test_empty_targets_before_runtime_selection(self):
+        for target in (ndi.Source(""), ndi.Source("", "")):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(ValueError, "None"):
+                    ndi.Receiver(target)
+                plan = ndi.AsyncReceiver(target)
+                with self.assertRaisesRegex(ValueError, "None"):
+                    asyncio.run(plan.open())
+                self.assertTrue(plan.closed)
 
     def test_optional_numpy(self):
         frame = ndi.VideoFrame.from_buffer(

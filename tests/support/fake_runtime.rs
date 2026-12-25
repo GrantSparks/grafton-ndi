@@ -314,6 +314,14 @@ fn negative_count() -> String {
 }
 
 export! {
+    fn NDIlib_send_get_no_connections(_p_instance: NDIlib_send_instance_t, _timeout_in_ms: u32) -> ::std::os::raw::c_int {
+        #[cfg(fake_capture)]
+        if std::env::var_os("GRAFTON_FAKE_CONNECTION_GATE").is_some() {
+            log(&format!("sender-wait:{_timeout_in_ms}"));
+            wait_at_gate("GRAFTON_FAKE_CONNECTION_GATE");
+        }
+        0
+    }
     fn NDIlib_recv_get_no_connections(_p_instance: NDIlib_recv_instance_t) -> ::std::os::raw::c_int {
         if negative_count() == "connections" { -1 } else { 0 }
     }
@@ -365,7 +373,6 @@ stub! {
     fn NDIlib_recv_ptz_exposure_manual(p_instance: NDIlib_recv_instance_t, exposure_level: f32) -> bool;
     fn NDIlib_recv_ptz_exposure_manual_v2(p_instance: NDIlib_recv_instance_t, iris: f32, gain: f32, shutter_speed: f32) -> bool;
     fn NDIlib_send_send_metadata(p_instance: NDIlib_send_instance_t, p_metadata: *const NDIlib_metadata_frame_t);
-    fn NDIlib_send_get_no_connections(p_instance: NDIlib_send_instance_t, timeout_in_ms: u32) -> ::std::os::raw::c_int;
     fn NDIlib_send_clear_connection_metadata(p_instance: NDIlib_send_instance_t);
     fn NDIlib_send_add_connection_metadata(p_instance: NDIlib_send_instance_t, p_metadata: *const NDIlib_metadata_frame_t);
     fn NDIlib_send_get_source_name(p_instance: NDIlib_send_instance_t) -> *const NDIlib_source_t;

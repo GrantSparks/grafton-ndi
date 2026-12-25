@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
 from functools import partial
+from threading import Lock
 from types import TracebackType
 from typing import Any, Generic, Protocol, Self, TypeVar, final
 
@@ -41,6 +42,10 @@ class _Owner(Generic[_T]):
         self._factory = factory
         self._handle = handle
         self._closed = False
+        # An unopened plan can be passed between threads. Serialize first
+        # open against another opener or a close before handing off to a loop.
+        self._lifecycle = Lock()
+        self._loop = asyncio.get_running_loop() if handle is not None else None
         self._pending: set[asyncio.Future[Any]] = set()
 
     @property
@@ -48,33 +53,45 @@ class _Owner(Generic[_T]):
         """Whether aclose has withdrawn this handle from new operations."""
         return self._closed
 
+    def _check_loop(self) -> None:
+        if self._loop is not None and self._loop is not asyncio.get_running_loop():
+            raise RuntimeError("NDI handle belongs to a different event loop")
+
     @property
     def _native(self) -> _T:
+        # Check before the caller can submit to Tokio or asyncio.to_thread.
+        handle = self._handle
+        self._check_loop()
         if self._closed:
             raise ClosedError("NDI handle is closed")
-        if self._handle is None:
+        if handle is None:
             raise ClosedError(
                 "open this handle with 'async with' or 'await handle.open()'"
             )
-        return self._handle
+        return handle
 
     async def open(self) -> Self:
-        """Create the native handle off the event loop. Usually called by async with."""
-        if self._closed:
-            raise ClosedError("NDI handle is closed")
-        if self._handle is None:
+        """Bind to the running event loop and create the native handle off-loop."""
+        with self._lifecycle:
+            self._check_loop()
+            if self._closed:
+                raise ClosedError("NDI handle is closed")
+            if self._handle is not None:
+                return self
             factory, self._factory = self._factory, None
             if factory is None:
                 raise RuntimeError("already opening this handle")
-            try:
-                handle = await asyncio.to_thread(factory)
-            except BaseException:
-                self._closed = True
-                raise
-            if self._closed:
-                await asyncio.to_thread(handle.close)
-                raise ClosedError("NDI handle closed during initialization")
-            self._handle = handle
+            self._loop = asyncio.get_running_loop()
+        try:
+            handle = await asyncio.to_thread(factory)
+        except BaseException:
+            self._closed = True
+            self._loop = None
+            raise
+        if self._closed:
+            await asyncio.to_thread(handle.close)
+            raise ClosedError("NDI handle closed during initialization")
+        self._handle = handle
         return self
 
     async def __aenter__(self) -> Self:
@@ -90,9 +107,14 @@ class _Owner(Generic[_T]):
 
     async def aclose(self) -> None:
         """Stop outstanding waits and release this handle. Native attempts may finish."""
-        self._closed = True
-        self._factory = None
-        handle, self._handle = self._handle, None
+        with self._lifecycle:
+            self._check_loop()
+            if self._closed:
+                return
+            self._closed = True
+            self._factory = None
+            handle, self._handle = self._handle, None
+            self._loop = None
         for pending in self._pending:
             pending.cancel()
         if handle is not None:
@@ -125,9 +147,10 @@ class AsyncSourceWatch(_Owner[_Watch]):
         super().__init__(None, cursor)
 
     def _cursor(self) -> _Watch:
+        cursor = self._native
         if self._pending:
             raise RuntimeError("use a separate watch for each concurrent consumer")
-        return self._native
+        return cursor
 
     async def current_sources(self) -> list[Source]:
         """Read the snapshot, advancing the cursor only after successful delivery."""
@@ -185,7 +208,7 @@ class AsyncFinder(_Owner[Finder]):
 
 @final
 class AsyncReceiver(_Owner[Receiver]):
-    """Await owned media or iterate with async for. Each pull requests one item."""
+    """Open with a named or addressed source, or use None to start disconnected."""
 
     def __init__(
         self,
@@ -236,7 +259,7 @@ class AsyncReceiver(_Owner[Receiver]):
         return await self._wait(self._native._wait_for_source_name_change(timeout))
 
     async def connect_to(self, source: Source) -> None:
-        """Request a connection. A native control call in progress may finish after cancellation."""
+        """Connect by name or address. Use disconnect() to detach."""
         await self._wait(self._native._connect_to(source))
 
     async def disconnect(self) -> None:

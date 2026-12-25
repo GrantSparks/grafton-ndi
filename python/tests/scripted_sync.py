@@ -4,6 +4,8 @@ import asyncio
 import gc
 import os
 import runpy
+import signal
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -13,7 +15,66 @@ import grafton_ndi as ndi
 from scripted import await_gate, log, runtime
 
 
+def interrupt_at_gate(call, entered="entered", release="release"):
+    """Signal the calling thread's interpreter after native admission."""
+
+    def interrupt():
+        try:
+            await_gate(entered)
+            signal.pthread_kill(main, signal.SIGINT)
+        finally:
+            Path(release).touch()
+
+    main = threading.get_ident()
+    with ThreadPoolExecutor(1) as pool:
+        trigger = pool.submit(interrupt)
+        try:
+            return call()
+        finally:
+            trigger.result(timeout=6)
+
+
 class Discovery(unittest.TestCase):
+    def test_interrupt_after_snapshot_releases_the_lock(self):
+        error = LookupError("stop discovery")
+        with runtime() as rt, ndi.Finder(runtime=rt) as finder:
+
+            def check(signum, frame):
+                finder.current_sources()
+                raise error
+
+            self.addCleanup(
+                signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, check)
+            )
+            Path("block").touch()
+            with self.assertRaises(LookupError) as caught:
+                interrupt_at_gate(lambda: finder.find_sources(2))
+            self.assertIs(caught.exception, error)
+            self.assertEqual(log().count("finder-snapshot"), 2)
+
+    def test_interrupt_temporary_finder(self):
+        with runtime() as rt:
+            Path("hold-wait").touch()
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt_at_gate(
+                    lambda: ndi.find_sources(2, runtime=rt), "waiting", "wait-release"
+                )
+            self.assertEqual(log().count("finder-snapshot"), 1)
+            self.assertEqual(log().count("finder-destroy"), 1)
+
+    def test_interrupt_discovery_before_final_snapshot(self):
+        with runtime() as rt, ndi.Finder(runtime=rt) as finder:
+            Path("hold-wait").touch()
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt_at_gate(
+                    lambda: finder.find_source_by_name("missing", 2),
+                    "waiting",
+                    "wait-release",
+                )
+            self.assertEqual(log().count("finder-snapshot"), 1)
+            finder.current_sources()
+            self.assertEqual(log().count("finder-snapshot"), 2)
+
     def test_selection_and_reinitialization(self):
         self.assertEqual(log(), [])
         with runtime() as first, runtime() as second:
@@ -123,6 +184,88 @@ class Discovery(unittest.TestCase):
 
 
 class Media(unittest.TestCase):
+    def test_interrupt_sender_wait(self):
+        os.environ["GRAFTON_FAKE_CONNECTION_GATE"] = str(Path.cwd())
+        with runtime() as rt, ndi.Sender("sender", runtime=rt) as tx:
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt_at_gate(lambda: tx.wait_for_connection(2))
+            waits = [
+                int(line.split(":")[-1])
+                for line in log()
+                if line.startswith("sender-wait:")
+            ]
+            self.assertEqual(len(waits), 1)
+            self.assertLessEqual(waits[0], 100)
+            self.assertIsNone(tx.wait_for_connection(0))
+            self.assertEqual(log()[-1], "sender-wait:0")
+
+    def test_interrupt_source_name_wait(self):
+        with runtime() as rt, ndi.Receiver(runtime=rt) as rx:
+            os.environ["GRAFTON_FAKE_SOURCE_NAME_RELEASE_FILE"] = str(
+                Path("release").resolve()
+            )
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt_at_gate(
+                    lambda: rx.wait_for_source_name_change(2),
+                    lambda: any(s.startswith("source-name:") for s in log()),
+                )
+            self.assertEqual(sum(s.startswith("source-name:") for s in log()), 1)
+            os.environ["GRAFTON_FAKE_SOURCE_NAME_SCRIPT"] = "reuse:Camera"
+            self.assertEqual(rx.wait_for_source_name_change(0).name, "Camera")
+
+    def test_interrupt_before_capture_retry(self):
+        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "interrupt:hold,video"
+        with runtime() as rt, ndi.Receiver(runtime=rt) as rx:
+            with self.assertRaises(KeyboardInterrupt):
+                interrupt_at_gate(lambda: rx.capture_video(2))
+            self.assertFalse(any(s.startswith("capture:video:") for s in log()), log())
+            self.assertIsNotNone(rx.capture_video(0))
+            self.assertEqual(log().count("free-video"), 1)
+
+    def test_returning_signal_handler(self):
+        os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "resume:hold,video"
+        with runtime() as rt, ndi.Receiver(runtime=rt) as rx:
+            observations = []
+
+            def observe(signum, frame):
+                observations.append((rx.connection_stats().connections, log()))
+
+            self.addCleanup(
+                signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, observe)
+            )
+            self.assertIsInstance(
+                interrupt_at_gate(lambda: rx.capture_any(2)), ndi.VideoFrame
+            )
+            self.assertEqual(len(observations), 1)
+            connections, before = observations[0]
+            self.assertEqual(connections, 0)
+            self.assertTrue(before[-1].startswith("capture:hold:"))
+            self.assertEqual(log().count("free-video"), 1)
+
+    def test_empty_target_is_not_a_disconnect(self):
+        target = ndi.Source("Program")
+        address = ndi.Source("", "opaque://studio")
+        with runtime() as rt, ndi.Receiver(target, runtime=rt) as rx:
+            for empty in (ndi.Source(""), ndi.Source("", "")):
+                before = log()
+                with self.assertRaisesRegex(ValueError, "disconnect"):
+                    rx.connect_to(empty)
+                with self.assertRaisesRegex(ValueError, "None"):
+                    ndi.Receiver(empty, runtime=rt)
+                self.assertEqual(log(), before)
+                self.assertEqual(rx.connection_target(), target)
+            rx.disconnect()
+            self.assertEqual(log()[-1], "receiver-connect:<disconnected>")
+            rx.reconnect()
+            self.assertEqual(log()[-1], "receiver-connect:Program")
+            rx.connect_to(address)
+            self.assertEqual(log()[-1], "receiver-connect:")
+            self.assertEqual(rx.connection_target(), address)
+            with ndi.Receiver(None, runtime=rt) as idle:
+                self.assertIsNone(idle.connection_target())
+        with self.assertRaises(ndi.ClosedError):
+            rx.connect_to(ndi.Source(""))
+
     def test_installed_examples(self):
         examples = Path(__file__).resolve().parents[1] / "examples"
         os.environ["GRAFTON_FAKE_CAPTURE_SCRIPT"] = "examples:video,video"

@@ -2,12 +2,12 @@ use crate::{
     discovery::Source,
     error::{seconds, NdiError},
     formats::{Bandwidth, ColorFormat},
-    handle::{context_manager, Handle},
+    handle::{context_manager, interruptible, Handle},
     media::{AudioFrame, MetadataFrame, VideoFrame},
     runtime::{with_runtime, Runtime},
 };
 use grafton_ndi as ndi;
-use pyo3::prelude::*;
+use pyo3::{exceptions::PyValueError, prelude::*};
 
 /// A status invalidation with a connection count at the time of consumption.
 #[pyclass(frozen, get_all, module = "grafton_ndi")]
@@ -119,17 +119,29 @@ impl From<ndi::ConnectionStats> for ConnectionStats {
     }
 }
 
-pub fn options(
-    source: Option<Source>,
+impl Source {
+    pub fn into_target(self) -> PyResult<ndi::Source> {
+        if self.0.is_empty() {
+            return Err(PyValueError::new_err(
+                "a receiver target needs a name or address. Use None to start disconnected or call disconnect()",
+            ));
+        }
+        Ok(self.0)
+    }
+}
+
+fn options(
+    source: Option<ndi::Source>,
     color_format: Option<ColorFormat>,
     bandwidth: Option<Bandwidth>,
     allow_video_fields: bool,
     name: Option<String>,
 ) -> ndi::ReceiverOptions {
     let mut settings = source
-        .map_or_else(ndi::ReceiverOptions::disconnected, |source| {
-            ndi::ReceiverOptions::new(source.0)
-        })
+        .map_or_else(
+            ndi::ReceiverOptions::disconnected,
+            ndi::ReceiverOptions::new,
+        )
         .allow_video_fields(allow_video_fields);
     if let Some(color) = color_format {
         settings = settings.color_format(color.into());
@@ -143,12 +155,24 @@ pub fn options(
     settings
 }
 
-/// Capture owned media from a source. Omit the source to start disconnected.
+/// Capture from a named or addressed source. Omit it or use None to start disconnected.
 /// Timeouts are in seconds. Each ordinary timeout returns None.
 #[pyclass(frozen, module = "grafton_ndi")]
 pub struct Receiver(pub Handle<ndi::asynchronous::tokio::AsyncReceiver>);
 
 impl Receiver {
+    fn wait<T: Send>(
+        &self,
+        py: Python<'_>,
+        work: impl FnOnce(
+                ndi::Interruptible<'_, ndi::Receiver, PyErr>,
+            ) -> ndi::Result<std::ops::ControlFlow<PyErr, T>>
+            + Send,
+    ) -> PyResult<T> {
+        self.0
+            .wait(py, |owner| work(interruptible(owner.receiver())))
+    }
+
     fn call<T: Send>(
         &self,
         py: Python<'_>,
@@ -173,6 +197,7 @@ impl Receiver {
         name: Option<String>,
         runtime: Option<&Runtime>,
     ) -> PyResult<Self> {
+        let source = source.map(Source::into_target).transpose()?;
         let settings = options(source, color_format, bandwidth, allow_video_fields, name);
         with_runtime(py, runtime, move |ndi| ndi::Receiver::new(ndi, &settings)).map(|rx| {
             Self(Handle::new(ndi::asynchronous::tokio::AsyncReceiver::new(
@@ -185,7 +210,7 @@ impl Receiver {
     #[pyo3(signature = (timeout=1.0))]
     fn capture_any(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Item>> {
         let wait = seconds(timeout)?;
-        self.call(py, |rx| rx.capture_any(wait))?
+        self.wait(py, |rx| rx.capture_any(wait))?
             .map(Item::try_from)
             .transpose()
     }
@@ -194,7 +219,7 @@ impl Receiver {
     #[pyo3(signature = (timeout=1.0))]
     fn capture_video(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<VideoFrame>> {
         let wait = seconds(timeout)?;
-        self.call(py, |rx| rx.capture_video(wait))?
+        self.wait(py, |rx| rx.capture_video(wait))?
             .map(VideoFrame::owned)
             .transpose()
     }
@@ -203,7 +228,7 @@ impl Receiver {
     #[pyo3(signature = (timeout=1.0))]
     fn capture_audio(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<AudioFrame>> {
         let wait = seconds(timeout)?;
-        self.call(py, |rx| rx.capture_audio(wait))?
+        self.wait(py, |rx| rx.capture_audio(wait))?
             .map(AudioFrame::owned)
             .transpose()
     }
@@ -213,7 +238,7 @@ impl Receiver {
     fn capture_metadata(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<MetadataFrame>> {
         let wait = seconds(timeout)?;
         Ok(self
-            .call(py, |rx| rx.capture_metadata(wait))?
+            .wait(py, |rx| rx.capture_metadata(wait))?
             .map(MetadataFrame))
     }
 
@@ -221,7 +246,7 @@ impl Receiver {
     #[pyo3(signature = (timeout=0.0))]
     fn next_event(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Event>> {
         let wait = seconds(timeout)?;
-        self.call(py, |rx| rx.next_event(wait))?
+        self.wait(py, |rx| rx.next_event(wait))?
             .map(Event::try_from)
             .transpose()
     }
@@ -234,7 +259,7 @@ impl Receiver {
         timeout: f64,
     ) -> PyResult<Option<SourceNameChange>> {
         let wait = seconds(timeout)?;
-        self.call(py, |rx| rx.wait_for_source_name_change(wait))?
+        self.wait(py, |rx| rx.wait_for_source_name_change(wait))?
             .map(SourceNameChange::try_from)
             .transpose()
     }
@@ -250,12 +275,12 @@ impl Receiver {
         Ok(self.call(py, |rx| Ok(rx.connection_target()))?.map(Source))
     }
 
-    /// Request a new connection and remember this target.
+    /// Connect to a named or addressed source. Use disconnect() to detach.
     fn connect_to(&self, py: Python<'_>, source: Source) -> PyResult<()> {
-        self.call(py, |rx| {
-            rx.connect_to(&source.0);
-            Ok(())
-        })
+        let owner = self.0.open()?;
+        let source = source.into_target()?;
+        py.detach(move || owner.receiver().connect_to(&source));
+        Ok(())
     }
 
     /// Disconnect without forgetting the previous target.
