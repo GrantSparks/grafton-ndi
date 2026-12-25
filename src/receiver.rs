@@ -714,7 +714,7 @@ impl ReceiverOptions {
     /// An empty name and an absent or empty address clear the source.
     #[must_use]
     pub fn source(mut self, source: Source) -> Self {
-        self.source = has_receiver_target(&source).then_some(source);
+        self.source = (!source.is_empty()).then_some(source);
         self
     }
 
@@ -1016,16 +1016,8 @@ impl ReceiverOptions {
     }
 }
 
-/// Only receivers interpret a completely empty descriptor as no target.
-fn has_receiver_target(source: &Source) -> bool {
-    !source.name().is_empty()
-        || source
-            .address()
-            .is_some_and(|address| !address.as_str().is_empty())
-}
-
 pub(crate) fn prepare_receiver_target(source: &Source) -> Option<RetainedSource> {
-    has_receiver_target(source).then(|| RetainedSource::new(source))
+    (!source.is_empty()).then(|| RetainedSource::new(source))
 }
 
 pub(crate) struct ValidatedReceiveOptions<'a> {
@@ -4561,6 +4553,28 @@ mod tests {
                 _name: name,
             }
         })
+    }
+
+    #[test]
+    fn empty_source_is_the_only_disconnect_shorthand() {
+        for (name, address, empty) in [
+            ("", None, true),
+            ("", Some(""), true),
+            ("", Some("opaque"), false),
+            (" ", Some(""), false),
+            ("Program", None, false),
+        ] {
+            let mut source = Source::new(name).unwrap();
+            if let Some(address) = address {
+                source = source.with_address(crate::SourceAddress::new(address).unwrap());
+            }
+            assert_eq!(source.is_empty(), empty);
+            assert_eq!(prepare_receiver_target(&source).is_none(), empty);
+            assert_eq!(
+                ReceiverOptions::new(source).configured_source().is_none(),
+                empty
+            );
+        }
     }
 
     #[test]

@@ -25,6 +25,8 @@ API, see the [README](https://github.com/GrantSparks/grafton-ndi/blob/main/READM
   between channels.
 - Cloning an `AsyncSourceWatch` copies its last acknowledged generation.
   The two cursors then advance independently on the same finder.
+- `Source::is_empty` identifies the descriptors that receivers interpret as
+  disconnect requests. An address alone still selects a target.
 
 ## [3.1.0] - 2026-12-18
 

@@ -2018,6 +2018,17 @@ impl Source {
         self.address.as_ref()
     }
 
+    /// Whether both the name and address are absent or empty.
+    ///
+    /// A receiver interprets an empty descriptor as a disconnect request.
+    /// An address alone is a valid target. Neither field is trimmed.
+    pub fn is_empty(&self) -> bool {
+        self.name().is_empty()
+            && self
+                .address()
+                .is_none_or(|address| address.as_str().is_empty())
+    }
+
     /// Check if this source matches a hostname, IP address or NDI machine name.
     ///
     /// An IP query checks the complete address host numerically; IP literals may
