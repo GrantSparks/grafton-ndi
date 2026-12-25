@@ -30,19 +30,37 @@ works with CPython 3.11 on glibc 2.17. On CPython 3.15 the tested NumPy
 2.5.5 wheel requires glibc 2.27 or later. Use a newer userspace for
 arrays when your interpreter has no compatible NumPy binary.
 
-Download and unzip the matching `grafton-ndi-python-OS-ARCH-ATTEMPT` artifact
-from a successful [CI run](https://github.com/GrantSparks/grafton-ndi/actions/workflows/rust.yml)
-with optimized wheel checks. Verify the wheel's SHA-256 against the value
-in the installed-wheel step. The current distribution uses CI artifacts,
-with no PyPI upload.
+### Versioned downloads and previews
+
+Look for a `python-vX.Y.Z` entry in
+[GitHub Releases](https://github.com/GrantSparks/grafton-ndi/releases).
+Until a version appears there, it is a preview. For a published version,
+use the matching filename and SHA-256 from its `manifest.json`. Replace
+`X.Y.Z`, `FILENAME` and `SHA256` below. The first command installs the base
+package. Use the second for NumPy support.
 
 ```sh
-python -m pip install --only-binary=:all: /path/to/grafton_ndi-0.2.0-cp311-abi3-PLATFORM.whl
+python -m pip install --only-binary=:all: --no-index "grafton-ndi @ https://github.com/GrantSparks/grafton-ndi/releases/download/python-vX.Y.Z/FILENAME#sha256=SHA256"
+python -m pip install --only-binary=:all: "grafton-ndi[numpy] @ https://github.com/GrantSparks/grafton-ndi/releases/download/python-vX.Y.Z/FILENAME#sha256=SHA256"
 ```
 
-Substitute the actual wheel path. A source checkout can build a wheel with
+For a preview, download and unzip the matching
+`grafton-ndi-python-OS-ARCH-ATTEMPT` artifact from a successful optimized
+[CI run](https://github.com/GrantSparks/grafton-ndi/actions/workflows/rust.yml).
+Verify the wheel's SHA-256 against the installed-wheel step. Preview
+artifacts expire after 14 days. There is no PyPI upload.
+
+```sh
+python -m pip install --no-index --only-binary=:all: /path/to/grafton_ndi-0.2.0-cp311-abi3-PLATFORM.whl
+```
+
+Substitute the actual wheel path. For arrays, append `[numpy]` to the
+quoted wheel path and omit `--no-index` so pip can resolve NumPy binaries.
+A source checkout can build a local wheel with
 `python -m pip install 'maturin>=1.14,<2'` and `maturin build --release --locked`
-from the `python/` directory. The Rust binding is a separate Cargo workspace.
+from the `python/` directory. To target glibc 2.17 use the
+[optimized build instructions](https://github.com/GrantSparks/grafton-ndi/blob/main/ci/README.md#python-wheels).
+The Rust binding is a separate Cargo workspace.
 The wheel contains the extension, typed Python interface and package metadata.
 It does not include NDI libraries or SDK headers.
 

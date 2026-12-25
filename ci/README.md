@@ -172,6 +172,54 @@ provisioning. Only use a successful run's artifacts and compare the wheel
 SHA-256 with the logged value. Artifacts expire after 14 days. Crate
 publication remains separate from Python distribution.
 
+### Prepare a Python release
+
+Choose an unused package version in `python/Cargo.toml` and update
+`python/Cargo.lock` with it. Each public version identifies one tested
+set of wheels. Use a full candidate run as described above. An ordinary
+smoke check or reuse of a verified tree cannot supply release artifacts.
+
+From a clean checkout of the tested commit, use Python 3.11+ and an
+authenticated GitHub CLI with read access. Set `run_id` to the successful
+Actions run ID. The following dry run has no remote writes.
+
+```sh
+out="$(mktemp -d)"
+python3 ci/python_release.py "$run_id" --output "$out/candidate"
+(cd "$out/candidate" && sha256sum --check SHA256SUMS)
+```
+
+Review `manifest.json` for the commit, tree, attempt, platform tags,
+artifact IDs, job IDs, Python and Rust versions and wheel digests. The
+[verifier](python_release.py) checks the required gate, Linux baseline
+and isolated live results, every archive digest and job hash, the wheel's
+RECORD, source files, metadata and SBOM. It copies the tested wheels
+directly. No rebuild or SDK installation takes place during promotion.
+
+Only after approval, a maintainer with release access can publish the
+reviewed set from the same checkout before the Actions artifacts expire.
+
+```sh
+python3 ci/python_release.py "$run_id" --publish-reviewed "$out/candidate/manifest.json"
+```
+
+This rechecks the run and compares the complete manifest before creating
+a draft. It verifies the uploaded assets before making the release public.
+An existing tag or draft reserves the version. Inspect any failed draft
+before continuing. Python tags start with `python-v` and never select the
+Rust publishing workflow. Build and SDK jobs have no release permission.
+
+After publication, verify the versioned download in a fresh virtual
+environment. Set `tag`, `filename` and `sha256` from the reviewed manifest.
+Use a host without the NDI runtime to check the offline import.
+
+```sh
+python3 -m venv "$out/verify"
+"$out/verify/bin/python" -I -m pip install --no-index --only-binary=:all: \
+  "https://github.com/GrantSparks/grafton-ndi/releases/download/$tag/$filename#sha256=$sha256"
+"$out/verify/bin/python" -I -c 'import grafton_ndi as ndi; print(ndi.__version__, ndi.__rust_version__)'
+```
+
 ### Updating the Rust toolchain
 
 `rust-toolchain.toml` pins the release used by contributors and every stable CI
